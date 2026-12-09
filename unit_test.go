@@ -1,0 +1,169 @@
+package texting
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestQuietHoursCrossMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{"quiet_hours_start": "20:00", "quiet_hours_end": "08:00"}
+	for _, tc := range []struct {
+		at    time.Time
+		quiet bool
+		until time.Time
+	}{
+		{time.Date(2026, 5, 4, 21, 0, 0, 0, loc), true, time.Date(2026, 5, 5, 8, 0, 0, 0, loc)},
+		{time.Date(2026, 5, 5, 6, 59, 0, 0, loc), true, time.Date(2026, 5, 5, 8, 0, 0, 0, loc)},
+		{time.Date(2026, 5, 5, 8, 0, 0, 0, loc), false, time.Time{}},
+		{time.Date(2026, 5, 5, 19, 59, 0, 0, loc), false, time.Time{}},
+		// The night clocks go back still ends at 8:00 AM local time.
+		{time.Date(2026, 10, 31, 23, 0, 0, 0, loc), true, time.Date(2026, 11, 1, 8, 0, 0, 0, loc)},
+	} {
+		until, quiet, err := quietUntil(values, tc.at.UTC(), loc)
+		if err != nil || quiet != tc.quiet || !until.Equal(tc.until) {
+			t.Errorf("%v: quiet %v until %v (%v), want %v %v", tc.at, quiet, until, err, tc.quiet, tc.until)
+		}
+	}
+	same := map[string]string{"quiet_hours_start": "08:00", "quiet_hours_end": "08:00"}
+	if _, quiet, _ := quietUntil(same, time.Now(), loc); quiet {
+		t.Error("equal start and end means no quiet hours")
+	}
+	day := map[string]string{"quiet_hours_start": "12:00", "quiet_hours_end": "13:00"}
+	if _, quiet, _ := quietUntil(day, time.Date(2026, 5, 5, 12, 30, 0, 0, loc), loc); !quiet {
+		t.Error("a daytime window isn't quiet inside it")
+	}
+	if _, _, err := quietUntil(map[string]string{"quiet_hours_start": "8pm", "quiet_hours_end": "08:00"}, time.Now(), loc); err == nil {
+		t.Error("a bad time isn't refused")
+	}
+}
+
+func TestParseOffsets(t *testing.T) {
+	got, err := parseOffsets("1d, 2h")
+	if err != nil || len(got) != 2 || got[0].D != 24*time.Hour || got[1].D != 2*time.Hour {
+		t.Fatalf("1d,2h: %+v %v", got, err)
+	}
+	got, err = parseOffsets("-3d,0d,7d")
+	if err != nil || len(got) != 3 || got[0].D != -72*time.Hour || got[0].Key != "-3d" || got[1].D != 0 || got[2].D != 168*time.Hour {
+		t.Fatalf("-3d,0d,7d: %+v %v", got, err)
+	}
+	for _, bad := range []string{"3x", "d", "1.5h", "abc"} {
+		if _, err := parseOffsets(bad); err == nil {
+			t.Errorf("%q isn't refused", bad)
+		}
+	}
+}
+
+// MOD-TXT-04: the opt-out words count only alone in the message, in any case,
+// with trailing punctuation allowed.
+func TestKeywords(t *testing.T) {
+	kind := func(w string) string {
+		switch {
+		case w == "":
+			return ""
+		case contains(stopWords, w):
+			return "stop"
+		case contains(startWords, w):
+			return "start"
+		case contains(helpWords, w):
+			return "help"
+		}
+		return "other"
+	}
+	for in, want := range map[string]string{
+		"stop": "stop", " STOP ": "stop", "StopAll": "stop", "unsubscribe": "stop", "cancel": "stop", "END": "stop", "quit": "stop", "stop.": "stop",
+		"START": "start", "unstop": "start", "Yes": "start", "help": "help",
+		"please stop texting": "", "can I cancel my appointment": "", "": "",
+	} {
+		if got := kind(keyword(in)); got != want {
+			t.Errorf("keyword(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPhoneNumbers(t *testing.T) {
+	for in, want := range map[string]string{"(555) 555-0100": "+15555550100", "+1 555 555 0100": "+15555550100", "+44 20 7946 0000": "+442079460000", "": ""} {
+		if got := normalizeE164(in); got != want {
+			t.Errorf("normalizeE164(%q) = %q", in, got)
+		}
+	}
+	if !validE164("+15555550100") || validE164("5555550100") || validE164("+1") || validE164("+1555555010x") {
+		t.Error("validE164")
+	}
+	if displayPhone("+15555550100") != "(555) 555-0100" || displayPhone("+442079460000") != "+442079460000" {
+		t.Error("displayPhone")
+	}
+}
+
+func TestMoney(t *testing.T) {
+	for cents, want := range map[int64]string{12500: "$125.00", 5: "$0.05", 123456789: "$1,234,567.89", -250: "-$2.50"} {
+		if got := money(cents); got != want {
+			t.Errorf("money(%d) = %q, want %q", cents, got, want)
+		}
+	}
+}
+
+func TestCheckSettings(t *testing.T) {
+	if err := checkSettings(map[string]string{"quiet_hours_start": "20:00", "event_reminder_offsets": "1d,2h", "unmatched_media_days": "30"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []map[string]string{
+		{"quiet_hours_end": "25:00"},
+		{"event_reminder_offsets": "tomorrow"},
+		{"unmatched_media_days": "0"},
+		{"invoice_reminder_text": "Pay invoice {number}"},
+	} {
+		if err := checkSettings(bad); err == nil {
+			t.Errorf("%v isn't refused", bad)
+		}
+	}
+}
+
+func TestFillLeavesUnknownPlaceholders(t *testing.T) {
+	got := fill("Reminder from {firm_name}: {event_label}{location_part}.", map[string]string{"firm_name": "Example Law LLC", "event_label": "Hearing", "location_part": ""})
+	if got != "Reminder from Example Law LLC: Hearing." {
+		t.Fatal(got)
+	}
+}
+
+func TestParseDeliveryEnvelopes(t *testing.T) {
+	it, err := parseDelivery([]byte(`{"contract":"sms.provider.v1","event":"message.received","event_id":"e1","occurred_at":"2026-05-05T10:00:00Z","data":{"body":"hi"}}`))
+	if err != nil || it.Contract != contractProvider || it.Action != "message.received" || !strings.Contains(string(it.Payload), "hi") {
+		t.Fatalf("binding: %+v %v", it, err)
+	}
+	it, err = parseDelivery([]byte(`{"id":"e2","action":"payments.plan_offered","record_type":"payment_plan","record_id":"p1","matter_id":"m1"}`))
+	if err != nil || it.RecordID != "p1" || !strings.Contains(string(it.Payload), `"matter_id":"m1"`) {
+		t.Fatalf("core: %+v %v", it, err)
+	}
+	if _, err := parseDelivery([]byte(`{"contract":"sms.provider.v1","id":"e3","consumer_id":"someone-else","action":"x","payload":{}}`)); err == nil {
+		t.Fatal("a targeted event for another module isn't refused")
+	}
+}
+
+// PRD 13.2: Cursor isn't used to build this module, so no workflow runs the Cursor CLI or
+// asks for its key.
+func TestPRD132NoCursorWorkflow(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(".forgejo", "workflows", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ToLower(string(b))
+		if strings.Contains(text, "cursor-agent") || strings.Contains(text, "cursor_api_key") {
+			t.Errorf("%s still runs the Cursor lane", f)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(".forgejo", "workflows", "lane.yml")); !os.IsNotExist(err) {
+		t.Error("the Cursor lane workflow is still here")
+	}
+}

@@ -1,0 +1,70 @@
+name: ci
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: pg
+    env:
+      # A superuser URL: coretest creates and drops its own databases and roles.
+      TOGAVSU_TEST_DATABASE_URL: postgres://postgres:pg@postgres:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the Go module
+        id: mod
+        run: |
+          [ -f go.mod ] && echo "go=true" >> "$GITHUB_OUTPUT" || echo "go=false" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        if: steps.mod.outputs.go == 'true'
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        if: steps.mod.outputs.go == 'true'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - if: steps.mod.outputs.go == 'true'
+        run: go vet ./...
+      - name: Wait for Postgres
+        run: |
+          apt-get update -qq && apt-get install -y -qq postgresql-client >/dev/null
+          until pg_isready -h postgres -p 5432 -U postgres; do sleep 1; done
+      - name: Shared test roles
+        # Roles are cluster-wide. The core test kit creates these two on first use, and
+        # test packages run in parallel, so on a fresh server two packages can race to
+        # create the same role. Creating them once here removes the race.
+        env:
+          PGPASSWORD: pg
+        run: |
+          for r in togavsu_audit_writer togavsu_ai_log_writer; do
+            psql -h postgres -U postgres -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$r') THEN CREATE ROLE $r NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE; END IF; END \$\$"
+          done
+      - if: steps.mod.outputs.go == 'true'
+        run: go test -race -timeout 0 ./...
+      - name: Extra checks
+        if: hashFiles('scripts/ci/extra.sh') != ''
+        run: bash scripts/ci/extra.sh
+      # The kit's own check of the package as the pinned core installs it and the
+      # marketplace checks it: the parts package/pending.yaml lists are held back while
+      # the core refuses them, and (-strict) an entry that holds nothing back fails.
+      - name: Package check
+        if: hashFiles('package/togavsu-module.yaml') != ''
+        run: go run github.com/CharitonMedia/togavsu/cmd/togavsu-module check -installable -strict package
+  image:
+    # Builds the Dockerfile without a Docker daemon; nothing is pushed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the Dockerfile
+        id: df
+        run: |
+          [ -f Dockerfile ] && echo "build=true" >> "$GITHUB_OUTPUT" || echo "build=false" >> "$GITHUB_OUTPUT"
+      - name: Image build
+        if: steps.df.outputs.build == 'true'
+        uses: docker://gcr.io/kaniko-project/executor:v1.23.2-debug
+        with:
+          entrypoint: /kaniko/executor
+          args: --context=dir://${{ github.workspace }} --dockerfile=${{ github.workspace }}/Dockerfile --no-push --cleanup

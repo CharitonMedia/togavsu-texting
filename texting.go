@@ -1,0 +1,135 @@
+// Package texting is the Texting module for Togavsu: firm numbers, client texts filed on
+// the right matter, consent and opt-out, quiet hours, event and invoice reminders, and the
+// sms.send.v1 contract for other modules. Providers carry the messages through
+// sms.provider.v1; this module talks to no phone company itself.
+package texting
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ID is the module id from the manifest.
+const ID = "texting"
+
+// Version is the module version from the manifest.
+const Version = "1.0.0"
+
+// Prefix is where the core serves the module's pages.
+const Prefix = "/m/" + ID
+
+//go:embed package
+var packageFS embed.FS
+
+//go:embed pages
+var pagesFS embed.FS
+
+// Files returns the package files (manifest, pending and migrations) by package path.
+func Files() (map[string][]byte, error) {
+	out := map[string][]byte{}
+	err := fs.WalkDir(packageFS, "package", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := packageFS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		out[strings.TrimPrefix(p, "package/")] = b
+		return nil
+	})
+	return out, err
+}
+
+// Config is what the container gets: the core's address, its secrets and its own DB.
+type Config struct {
+	Core          string
+	Token         string
+	WebhookSecret string
+	DB            *sql.DB
+	HTTP          *http.Client
+	Now           func() time.Time
+	// SkewSeconds is how far a webhook timestamp may be from the module's clock; zero
+	// means five minutes.
+	SkewSeconds int
+	Log         *log.Logger
+}
+
+// Server is the module's HTTP server and inbox processor.
+type Server struct {
+	c    Config
+	tick sync.Mutex
+}
+
+// New returns the server.
+func New(c Config) *Server {
+	if c.HTTP == nil {
+		c.HTTP = http.DefaultClient
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.Log == nil {
+		c.Log = log.New(io.Discard, "", zero)
+	}
+	return &Server{c: c}
+}
+
+func (s *Server) now() time.Time { return s.c.Now().UTC() }
+
+// Handler serves every page, JSON endpoint, the event webhook and the sms.send.v1 operation.
+func (s *Server) Handler() http.Handler {
+	m := http.NewServeMux()
+	for _, rt := range s.routes() {
+		m.HandleFunc(rt.Method+" "+rt.Path, rt.handler)
+	}
+	m.HandleFunc("POST /events", s.events)
+	m.HandleFunc("POST /contracts/sms/send", s.smsSend)
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
+	m.HandleFunc("GET /static/{name}", s.static)
+	return m
+}
+
+// Run works the inbox, due texts, due reminders and expired pictures every 15 seconds,
+// as Unified's processor did, until ctx ends.
+func (s *Server) Run(ctx context.Context) {
+	every := nanosPerSecond * time.Duration(processEverySeconds)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		s.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Tick runs one pass of the processor. Tests call it with a controlled clock.
+func (s *Server) Tick(ctx context.Context) {
+	s.tick.Lock()
+	defer s.tick.Unlock()
+	for _, step := range []struct {
+		name string
+		fn   func(context.Context) error
+	}{
+		{"inbox", s.processInbox},
+		{"scheduled texts", s.sendDue},
+		{"reminders", s.runReminders},
+		{"pictures", s.expireMedia},
+		{"cleanup", s.pruneInbox},
+	} {
+		if err := step.fn(ctx); err != nil {
+			s.c.Log.Printf("texting: %s: %v", step.name, err)
+		}
+	}
+}

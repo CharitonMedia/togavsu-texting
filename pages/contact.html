@@ -1,0 +1,6 @@
+{{define "contact"}}{{template "head" .}}
+<h2>Consent</h2>
+{{range .Consents}}<p>{{.Display}}: {{if eq .State "opted_in"}}agreed to texts{{if .How}} ({{.How}}){{end}}{{else if eq .State "opted_out"}}opted out by texting STOP{{else}}no consent on record{{end}}</p>{{else}}<p class="empty">This contact has no phone numbers.</p>{{end}}
+<h2>Conversations</h2>
+{{template "convlist" .}}
+{{template "foot" .}}{{end}}

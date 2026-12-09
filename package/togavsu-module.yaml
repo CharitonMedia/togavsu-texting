@@ -1,0 +1,269 @@
+# Texting: firm numbers, client texts on the right matter, consent and opt-out, quiet
+# hours, event and invoice reminders, and sms.send.v1 for other modules. Providers carry
+# the messages through sms.provider.v1; this module talks to no phone company itself.
+id: texting
+name: Texting
+version: "1.0.0"
+author: Chariton Media
+homepage: https://github.com/CharitonMedia/togavsu-texting
+license: Same as Togavsu
+price: Free
+container:
+  image: ghcr.io/charitonmedia/togavsu-texting
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  port: 8080
+  events: /events
+network: []
+permissions:
+  - scope: contacts:read
+    reason: Match a texting number to its contact and show contacts on conversations.
+  - scope: contacts:write
+    reason: Make a new contact from a conversation in triage.
+  - scope: matters:read
+    reason: Match conversations to open matters and show the matter Texts tab.
+  - scope: files:read
+    reason: Offer a matter's shared files in the attach picker and follow trashed files.
+  - scope: files:write
+    reason: File pictures and files that clients text onto the conversation's matter.
+  - scope: files:share
+    reason: Send an attachment to the provider as a one-time file share link.
+  - scope: calendar:read
+    reason: Read client meetings and court dates to schedule their reminders.
+  - scope: invoices:read
+    reason: Read an invoice's number, balance and due date for invoice reminders.
+  - scope: events:read
+    reason: Hear calendar, invoice, payment plan and file events, and provider texts.
+  - scope: events:write
+    reason: Write texting.message_in and texting.message_out on the matter timeline.
+  - scope: notifications:write
+    reason: Tell the assigned user when a client texts.
+  - scope: settings:read
+    reason: Read the texting settings and the contract size limit.
+  - scope: module_settings:write
+    reason: Save texting settings from the admin page with an administrator viewer context.
+  - scope: users:directory
+    reason: Show staff names on conversations and numbers, and offer them for assignment.
+  - scope: firm:read
+    reason: Use the firm's name and time zone in replies, reminders and quiet hours.
+  - scope: contracts:call
+    reason: Call linked sms.provider.v1 providers to list numbers, send texts and fetch pictures.
+  - scope: contracts:provide
+    reason: Offer sms.send.v1 so other modules can text a client a link.
+widgets:
+  - id: unread
+    title: Unread texts
+    path: /widget/unread
+    size:
+      w: 4
+      h: 3
+    sizes:
+      - w: 4
+        h: 3
+      - w: 6
+        h: 4
+    roles: [admin, attorney, staff]
+    target:
+      tab: inbox
+tabs:
+  - id: inbox
+    title: Texts
+    placement: home
+    path: /
+  - id: admin
+    title: Texting admin
+    placement: home
+    path: /admin
+  - id: texts
+    title: Texts
+    placement: matter
+    path: /matter
+contact_phone_items:
+  - id: texts
+    title: Texts
+    path: /contact-texts
+sidebar:
+  - id: texts
+    title: Texts
+    path: /
+    section: communications
+    icon: inbox
+    order: 125
+notifications:
+  - kind: message_in
+    label: A client texted a conversation assigned to you
+    default_channels: [in_app]
+help:
+  heading: Texting
+  pages:
+    - id: overview
+      title: Texting
+      keywords: [text, sms, texting, inbox, consent, opt-out, reminder]
+      covers: [/modules/texting/tabs/inbox]
+      body: |
+        Staff and clients text each other from a firm number, and each text lands on its matter. Install a provider module such as Telnyx or Zoom texting, link it under Modules, then pick it on the **Texting admin** tab.
+
+        **Where it is:** sidebar **Texts**, the **Unread texts** widget, the matter **Texts** tab, a contact phone row's **Texts** action and the **Texting admin** tab.
+
+        - A text from a number that belongs to one contact with one open or on-hold matter goes to that matter. Anything else goes to triage, where staff link it, make a new contact, or mark it not client business.
+        - Texts aren't private. Use the client portal for anything confidential.
+        - STOP, STOPALL, UNSUBSCRIBE, CANCEL, END and QUIT opt a number out. START, UNSTOP and YES opt it back in. HELP sends the help reply.
+        - With **Require consent** on, a staff text to a number with no consent waits until someone records how the client agreed.
+        - Automated texts due in quiet hours wait until quiet hours end. A staff text in quiet hours asks you to confirm.
+    - id: settings
+      title: Texting settings
+      keywords: [settings, quiet hours, reminders, consent]
+      covers: [/modules/texting/tabs/admin]
+      body: |
+        Every setting is on the **Texting admin** tab with its default.
+
+        - **Texting on** (off): nothing is sent or reminded until it's on.
+        - **Provider**: the linked provider that sends. Texts come in from every linked provider.
+        - **Require consent** (on) and **A client's first text counts as consent** (on).
+        - **Stop, start and help replies**: what the firm texts back. {firm_name} is the firm's name.
+        - **Quiet hours** (8:00 PM to 8:00 AM in the firm's time zone).
+        - **Event reminders** (on): kinds client_meeting and court_date, offsets 1d and 2h before.
+        - **Invoice notice when sent** (off) and **invoice reminders** (on): offsets -3d, 0d and 7d from the due date.
+        - **Payment plan notices** (on).
+        - **Days to keep unmatched pictures** (30) and **attach only files shared with the client** (on).
+        - **Secure warning text** and **days to keep raw provider deliveries** (30).
+
+        Offsets are a number and a unit: d for days, h for hours, m for minutes. A minus sign means before the due date.
+    - id: agents
+      title: Agent endpoints
+      keywords: [api, agent, openapi]
+      covers: [/modules/texting/tabs/inbox]
+      body: |
+        Every screen action is a JSON endpoint under `/m/texting/api/` with a context token from `POST /api/v1/modules/texting/context-tokens`. The OpenAPI document is at `/m/texting/api/openapi.json`.
+
+        Reads: GET conversations, conversations/{id}, matters/{matter_id}/conversations, contacts/{contact_id}/conversations, consent, snippets, numbers, usage, settings and unread.
+        Actions: POST conversations/{id}/send, link, assign, done, not-client, new-contact, read; consent; snippets; numbers/refresh; numbers/{id}; settings; release.
+        An agent's send follows the same consent, opt-out and quiet hours rules as a person's.
+events:
+  - calendar_event.created
+  - calendar_event.updated
+  - calendar_event.deleted
+  - calendar.event_created
+  - calendar.event_updated
+  - calendar.event_deleted
+  - invoice.sent
+  - invoice.paid
+  - invoice.voided
+  - invoice.updated
+  - invoices.sent
+  - invoices.due_soon
+  - payments.plan_offered
+  - payments.plan_occurrence_failed
+  - file.trashed
+emits: [texting.message_in, texting.message_out]
+consumes:
+  - contract: sms.provider.v1
+provides:
+  - contract: sms.send.v1
+    operations:
+      - name: send
+        path: /contracts/sms/send
+settings:
+  - key: texting_on
+    label: Texting on
+    type: bool
+    default: "false"
+  - key: provider
+    label: Provider that sends texts
+    type: string
+    default: ""
+  - key: require_consent
+    label: Require consent before the first text
+    type: bool
+    default: "true"
+  - key: inbound_counts_as_consent
+    label: A client's first text counts as consent
+    type: bool
+    default: "true"
+  - key: stop_reply
+    label: Reply when a number opts out
+    type: string
+    default: "{firm_name}: you won't get more texts from us. Reply START to text again."
+  - key: start_reply
+    label: Reply when a number opts back in
+    type: string
+    default: "{firm_name}: you can text us again. Reply STOP to stop."
+  - key: help_reply
+    label: Reply to HELP
+    type: string
+    default: "{firm_name}: reply to text our office. Reply STOP to stop texts."
+  - key: quiet_hours_start
+    label: Quiet hours start (firm time, HH:MM)
+    type: string
+    default: "20:00"
+  - key: quiet_hours_end
+    label: Quiet hours end (firm time, HH:MM)
+    type: string
+    default: "08:00"
+  - key: event_reminders_on
+    label: Event reminders on
+    type: bool
+    default: "true"
+  - key: reminder_event_kinds
+    label: Event kinds that get reminders
+    type: string
+    default: "client_meeting,court_date"
+  - key: event_reminder_offsets
+    label: When event reminders go, before the event
+    type: string
+    default: "1d,2h"
+  - key: event_reminder_text
+    label: Event reminder text
+    type: string
+    default: "Reminder from {firm_name}: {event_label} on {date} at {time}{location_part}. Reply to this text with any questions."
+  - key: invoice_sent_notice_on
+    label: Text when an invoice is sent
+    type: bool
+    default: "false"
+  - key: invoice_sent_text
+    label: Invoice sent text
+    type: string
+    default: "{firm_name}: invoice {number} for {balance} is due {due_date}. You can pay in your client portal: {link}"
+  - key: invoice_reminders_on
+    label: Invoice reminders on
+    type: bool
+    default: "true"
+  - key: invoice_reminder_offsets
+    label: When invoice reminders go, from the due date
+    type: string
+    default: "-3d,0d,7d"
+  - key: invoice_reminder_text
+    label: Invoice reminder text
+    type: string
+    default: "{firm_name}: invoice {number} for {balance} is due {due_date}. You can pay in your client portal: {link}"
+  - key: plan_offered_notice_on
+    label: Text when a payment plan is offered
+    type: bool
+    default: "true"
+  - key: plan_offered_text
+    label: Payment plan offered text
+    type: string
+    default: "{firm_name}: your payment plan is ready to review in your client portal: {link}"
+  - key: plan_failed_notice_on
+    label: Text when a plan payment fails
+    type: bool
+    default: "true"
+  - key: plan_failed_text
+    label: Plan payment failed text
+    type: string
+    default: "{firm_name}: a payment on your plan didn't go through. You can update your payment method here: {link}"
+  - key: unmatched_media_days
+    label: Days to keep pictures on unmatched conversations
+    type: int
+    default: "30"
+  - key: attach_only_shared_files
+    label: Attach only files shared with the client
+    type: bool
+    default: "true"
+  - key: secure_warning_text
+    label: Warning shown above the compose box
+    type: string
+    default: "Texts aren't private. Use the client portal for anything confidential."
+  - key: inbox_keep_days
+    label: Days to keep raw provider deliveries
+    type: int
+    default: "30"

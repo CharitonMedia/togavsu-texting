@@ -1,0 +1,5 @@
+{{define "widget"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{{.Title}}</title><link rel="stylesheet" href="{{prefix}}/static/style.css"></head>
+<body class="widget"><p><a href="{{page "/"}}" target="_top">{{if .Unread}}{{.Unread}} unread {{if eq .Unread 1}}text{{else}}texts{{end}}{{else}}No unread texts{{end}}</a></p>
+{{range .Convs}}<p><a href="{{page (print "/conversations/" .ID)}}" target="_top">{{if .ContactName}}{{.ContactName}}{{else}}{{.Display}}{{end}}</a> · {{.Unread}}</p>{{end}}
+</body></html>{{end}}

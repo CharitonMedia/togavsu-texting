@@ -1,0 +1,9 @@
+{{define "matter"}}{{template "head" .}}
+{{template "convlist" .}}
+{{if .PortalHint}}<p class="note">Texts aren't private. For anything confidential, use <a href="/modules/client-portal/tabs/messages?matter_id={{.Matter.ID}}" target="_top">the client portal's secure messages</a> for this matter.</p>{{end}}
+<h2>Text someone on this matter</h2>
+{{if .Contacts}}<form method="post" action="{{prefix}}/api/matters/{{.Matter.ID}}/send">{{template "auth" .}}
+<label>To <select name="contact_id" required>{{range .Contacts}}<option value="{{.ContactID}}">{{.Name}} · {{.Display}}{{if eq .Consent "opted_out"}} (opted out){{else if eq .Consent "none"}} (no consent on record){{end}}</option>{{end}}</select></label>
+{{template "compose" .}}<button>Send</button></form>
+{{else}}<p class="empty">Nobody on this matter has a mobile number. Add one on the contact's page.</p>{{end}}
+{{template "foot" .}}{{end}}

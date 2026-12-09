@@ -1,0 +1,19 @@
+pending:
+  - scope: files:share
+    core: CORE-44
+    reason: Outbound attachments go to the provider as share links, which need the files:share scope the core doesn't expose yet.
+  - runtime: texting.attachment_share_links
+    core: CORE-44
+    reason: An attachment is sent as a CORE-44 share link from GET /api/v1/files/{id}/share-link, which the pinned core doesn't serve. Texts with no attachment send normally.
+  - runtime: texting.invoice_reminders
+    core: [CORE-41, CORE-42]
+    reason: Invoice reminders need the invoice due date (invoices.due_soon) and the CORE-42 portal link. The pinned core has neither, so no invoice reminder is scheduled.
+  - runtime: texting.plan_notices
+    core: [CORE-41, CORE-42]
+    reason: Payment plan notices follow payments.plan_offered and payments.plan_occurrence_failed and carry a CORE-42 portal link; the pinned core emits neither event.
+  - runtime: texting.phone_lookup
+    core: CORE-43
+    reason: The matcher finds contacts by number through the contacts list filter; CORE-43's lookup-phone endpoint replaces it once the core serves it.
+  - runtime: texting.matter_release
+    core: A core signal to modules that a matter is being deleted
+    reason: Release by matter waits on that signal. The pinned core has no matter deletion status, event or endpoint, so Texting refuses to release a matter's texts and keeps them.

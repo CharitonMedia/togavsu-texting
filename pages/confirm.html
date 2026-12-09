@@ -1,0 +1,7 @@
+{{define "confirm"}}{{template "head" .}}
+<form method="post" action="{{prefix}}{{if .Conv.ID}}/api/conversations/{{.Conv.ID}}/send{{else}}/api/matters/{{.Matter.ID}}/send{{end}}">{{template "auth" .}}
+<input type="hidden" name="body" value="{{.Body}}"><input type="hidden" name="send_key" value="{{.SendKey}}"><input type="hidden" name="confirm_quiet" value="true">
+{{if .ContactID}}<input type="hidden" name="contact_id" value="{{.ContactID}}">{{end}}
+{{range .Files}}<input type="hidden" name="file_ids" value="{{.ID}}">{{end}}
+<p>{{.Body}}</p><button>Send it now</button></form>
+{{template "foot" .}}{{end}}

@@ -1,0 +1,23 @@
+{{define "admin"}}{{template "head" .}}
+<nav class="filters"><a href="{{page "/"}}">Back to Texts</a></nav>
+<h2>Settings</h2>
+<form method="post" action="{{prefix}}/api/settings">{{template "auth" .}}
+{{range .Settings}}<div class="setting">{{if eq .Type "bool"}}<input type="hidden" name="bools" value="{{.Key}}"><label class="check"><input type="checkbox" name="{{.Key}}" value="true"{{if eq .Value "true"}} checked{{end}}> {{.Label}}</label>
+{{else if eq .Key "provider"}}<label>{{.Label}} <select name="provider"><option value="">Only linked provider</option>{{$v := .Value}}{{range $.Providers}}<option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+{{else if eq .Type "int"}}<label>{{.Label}} <input type="number" min="1" name="{{.Key}}" value="{{.Value}}" required></label>
+{{else if eq .Type "text"}}<label>{{.Label}} <textarea name="{{.Key}}" rows="3">{{.Value}}</textarea></label>
+{{else}}<label>{{.Label}} <input name="{{.Key}}" value="{{.Value}}"></label>{{end}}
+{{if .Help}}<p class="note">{{.Help}}</p>{{end}}</div>{{end}}
+<button>Save settings</button></form>
+<h2>Numbers</h2>
+{{if .Providers}}<form method="post" action="{{prefix}}/api/numbers/refresh">{{template "auth" .}}<button>Read numbers from {{range $i, $p := .Providers}}{{if $i}}, {{end}}{{$p}}{{end}}</button></form>{{end}}
+{{range .Numbers}}<form method="post" action="{{prefix}}/api/numbers/{{.ID}}" class="row">{{template "auth" $}}<span>{{.Display}} · {{.Provider}}</span>
+<label>Label <input name="label" value="{{.Label}}"></label>
+<label>Who uses it <select name="user_id"><option value="">Shared by the firm</option>{{$u := .UserID}}{{range $.Users}}<option value="{{.ID}}"{{if eq .ID $u}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button>Save number</button></form>
+{{else}}<p class="empty">No numbers yet. Read them from the provider.</p>{{end}}
+<h2>Snippets</h2>
+{{range .Snippets}}<div class="row"><span><strong>{{.Title}}</strong>: {{.Body}}</span><form method="post" action="{{prefix}}/api/snippets/{{.ID}}/delete">{{template "auth" $}}<button>Delete</button></form></div>{{else}}<p class="empty">No snippets yet.</p>{{end}}
+<form method="post" action="{{prefix}}/api/snippets">{{template "auth" .}}<label>Title <input name="title" required></label><label>Text <textarea name="body" rows="2" required></textarea></label><button>Save snippet</button></form>
+<h2>Monthly count and cost</h2>
+{{if .Usage}}<table class="convs"><thead><tr><th>Month</th><th>Provider</th><th>Sent</th><th>Received</th><th>Cost</th></tr></thead><tbody>{{range .Usage}}<tr><td>{{.Month}}</td><td>{{.Provider}}</td><td>{{.MessagesOut}}</td><td>{{.MessagesIn}}</td><td>{{if .Cost}}{{.Cost}} {{.Currency}}{{else}}Not reported{{end}}</td></tr>{{end}}</tbody></table>{{else}}<p class="empty">No texts yet.</p>{{end}}
+{{template "foot" .}}{{end}}

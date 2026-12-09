@@ -1,0 +1,26 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="{{prefix}}/static/style.css"></head>
+<body><main><h1>{{.Title}}</h1>
+{{if .Matter}}<p class="matter">{{.Matter.Label}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .Warning}}<p class="notice" role="alert">{{.Warning}}</p>{{end}}
+{{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+{{if .NoProvider}}<p class="notice">No texting provider is linked yet. A firm admin links one under Modules, then picks it on the Texting admin page.</p>{{else if .TextingOff}}<p class="notice">Texting is off, so nothing is sent. A firm admin turns it on on the Texting admin page.</p>{{end}}
+{{end}}
+{{define "foot"}}{{if .Links}}<nav class="links">{{range .Links}}<p><a href="{{.Href}}">{{.Text}}</a></p>{{end}}</nav>{{end}}</main></body></html>{{end}}
+{{define "auth"}}<input type="hidden" name="csrf" value="{{.Viewer.SessionCSRF}}"><input type="hidden" name="context" value="{{.Viewer.Token}}">{{end}}
+{{define "result"}}{{template "head" .}}{{template "foot" .}}{{end}}
+{{define "convlist"}}{{if .Convs}}<table class="convs"><thead><tr><th>Who</th><th>Matter</th><th>Unread</th><th>Assigned</th><th>Last text</th></tr></thead><tbody>
+{{range .Convs}}<tr><td><a href="{{page (print "/conversations/" .ID)}}">{{if .ContactName}}{{.ContactName}}{{else}}{{.Display}}{{end}}</a>{{if .ContactName}} <span class="note">{{.Display}}</span>{{end}}</td>
+<td>{{if .MatterLabel}}{{.MatterLabel}}{{else if eq .State "not_client"}}Not client business{{else}}Needs a matter{{end}}</td>
+<td>{{if .Unread}}<strong>{{.Unread}}</strong>{{else}}0{{end}}</td>
+<td>{{if .AssignedName}}{{.AssignedName}}{{else if .Shared}}Shared number{{else}}Nobody{{end}}</td>
+<td>{{when .LastAt}}</td></tr>{{end}}
+</tbody></table>{{else}}<p class="empty">No conversations here.</p>{{end}}{{end}}
+{{define "compose"}}
+{{if .SecureNote}}<p class="notice">{{.SecureNote}}</p>{{end}}
+<label>Message <textarea name="body" rows="4">{{.Body}}</textarea></label>
+{{if .Snippets}}<label>Add a snippet <select name="snippet_id"><option value="">No snippet</option>{{range .Snippets}}<option value="{{.ID}}">{{.Title}}</option>{{end}}</select></label>{{end}}
+{{if .Files}}<fieldset><legend>Attach files from the matter</legend>{{range .Files}}<label class="check"><input type="checkbox" name="file_ids" value="{{.ID}}"> {{.Name}}{{if not .Shared}} (not shared with the client){{end}}</label>{{end}}</fieldset>{{end}}
+<input type="hidden" name="send_key" value="{{.SendKey}}">
+{{end}}
