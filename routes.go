@@ -50,7 +50,7 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/api/usage", Summary: "Monthly message count and cost", Admin: true, h: s.apiUsage},
 		{Method: "GET", Path: "/api/settings", Summary: "Read texting settings with defaults and help", Admin: true, h: s.apiSettings},
 		{Method: "POST", Path: "/api/settings", Summary: "Save texting settings", Admin: true, h: s.apiSettingsSave},
-		{Method: "POST", Path: "/api/release", Summary: "Release Texting's links to a file (file_id) or a matter (matter_id) so the core can purge it", Admin: true, h: s.apiRelease},
+		{Method: "POST", Path: "/api/release", Summary: "Release Texting's links to a file (file_id), or to a matter (matter_id) the core is deleting, so the core can purge it", Admin: true, h: s.apiRelease},
 	}
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)

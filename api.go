@@ -756,6 +756,31 @@ func (s *Server) apiSettingsSave(w http.ResponseWriter, r *http.Request, v viewe
 		[]link{{Href: pagePath("/admin", v.Token), Text: "Back to Texting admin"}})
 }
 
+// matterBeingDeleted lets a matter's texts go only once the core is deleting the matter,
+// since PRD 8.11 keeps message bodies until then. The admin reads the matter in their own
+// context first, so a wall they're outside keeps them out, and a matter they can read is
+// live. The pinned module kit has no matter status or event for a deletion, and a service
+// principal sits outside every wall (MODULE-KIT, core update 2d), so Texting's own read
+// answers not found for a walled matter just as it would for a deleted one and can't tell
+// them apart. Until the core reports deletions, a matter the admin can't read is refused
+// too, and the texts stay.
+func (s *Server) matterBeingDeleted(ctx context.Context, v viewer, matter string) error {
+	_, err := s.getMatter(ctx, v.Token, matter)
+	switch {
+	case err == nil:
+		return errMatterLive
+	case isRefused(err):
+		return errMatterUnknown
+	}
+	return err
+}
+
+var (
+	errMatterLive    = conflict("matter_live", "Texting keeps a matter's texts until Togavsu deletes the matter. Release them once the matter is deleted.")
+	errMatterUnknown = &inputError{Status: http.StatusNotFound, Code: "not_found",
+		Msg: "Texting can't find that matter, so its texts stay. Togavsu doesn't yet tell modules which matters it has deleted."}
+)
+
 // apiRelease drops Texting's links so the core can purge a file or delete a matter under
 // its retention rules. A matter release deletes its message bodies and pictures.
 func (s *Server) apiRelease(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -776,6 +801,10 @@ func (s *Server) apiRelease(w http.ResponseWriter, r *http.Request, v viewer) {
 		}
 		s.done(w, r, http.StatusOK, map[string]any{"released": n}, "Texting no longer holds that file.", nil)
 	case in.MatterID != "":
+		if err := s.matterBeingDeleted(r.Context(), v, in.MatterID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		n, err := s.releaseMatter(r.Context(), in.MatterID)
 		if err != nil {
 			s.fail(w, r, err)

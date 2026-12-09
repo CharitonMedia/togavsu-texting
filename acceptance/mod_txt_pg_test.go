@@ -621,16 +621,23 @@ func TestTextingOff(t *testing.T) {
 	}
 }
 
-// Release drops a matter's texts so the core can delete it.
+// PRD 8.11: Release keeps a matter's texts while the matter is live. The pinned kit gives
+// no deletion signal, so a matter the core no longer finds keeps its texts too.
 func TestReleaseMatter(t *testing.T) {
 	k, w := setup(t)
 	k.received(providerA, "a-in-rel", averyNumber, "hello")
 	if r := k.do(coretest.Staff, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusForbidden {
 		t.Fatalf("staff release: %d", r.Code)
 	}
-	k.want(k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}), http.StatusOK)
-	if k.count(`SELECT COUNT(*) FROM conversations WHERE matter_id=$1`, w.Matter) != 0 || k.count(`SELECT COUNT(*) FROM messages`) != 0 {
-		t.Fatal("the matter's texts are still held")
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusConflict {
+		t.Fatalf("live matter release: %d", r.Code)
+	}
+	k.future.goneMatter(w.Matter)
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusNotFound {
+		t.Fatalf("release of a matter the core doesn't find: %d %s", r.Code, r.Body)
+	}
+	if k.count(`SELECT COUNT(*) FROM conversations WHERE matter_id=$1`, w.Matter) != 1 || k.count(`SELECT COUNT(*) FROM messages`) != 1 {
+		t.Fatal("the matter's texts were released with no deletion signal from the core")
 	}
 }
 

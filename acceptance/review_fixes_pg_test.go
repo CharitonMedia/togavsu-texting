@@ -110,6 +110,44 @@ func TestModTxt01MatcherRunsOnRetry(t *testing.T) {
 	}
 }
 
+// MOD-TXT-10 and PRD 8.11: an admin outside a matter's wall can't release its texts, and
+// nobody can release a live matter's texts. The pinned kit has no deletion signal, and a
+// wall hides the matter from Texting's own principal too, so a matter the core doesn't
+// find keeps its texts as well.
+func TestModTxt10ReleaseNeedsWallAndDeletion(t *testing.T) {
+	k, w := setup(t)
+	k.received(providerA, "a-in-rel-wall", averyNumber, "hello")
+	held := func(matter string) int {
+		return k.count(`SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.matter_id=$1`, matter)
+	}
+	k.Wall(w.Matter, k.Attorney)
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusNotFound {
+		t.Fatalf("walled admin release: %d %s", r.Code, r.Body)
+	}
+	if held(w.Matter) != 1 {
+		t.Fatal("a walled admin released the matter's texts")
+	}
+
+	other := k.openMatter("Sample v. Placeholder (appeal)", w.County)
+	k.received(providerA, "a-in-rel-live", strangerNum, "hello")
+	conv := k.convFor(strangerNum)
+	k.want(k.do(coretest.Admin, "POST", "/api/conversations/"+conv+"/link", map[string]any{"matter_id": other}), http.StatusOK)
+	r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": other})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body, "matter_live") {
+		t.Fatalf("live matter release: %d %s", r.Code, r.Body)
+	}
+	if held(other) != 1 {
+		t.Fatal("a live matter's texts were released")
+	}
+	k.future.goneMatter(other)
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": other}); r.Code != http.StatusNotFound {
+		t.Fatalf("release with no deletion signal: %d %s", r.Code, r.Body)
+	}
+	if held(other) != 1 || held(w.Matter) != 1 {
+		t.Fatal("texts were released with no deletion signal from the core")
+	}
+}
+
 // MOD-TXT-02 and MOD-TXT-10: a triage conversation whose contact has a matter the core
 // refused to show the matcher is listed only to people who can read that matter.
 func TestModTxt10TriageHidesRefusedMatter(t *testing.T) {
