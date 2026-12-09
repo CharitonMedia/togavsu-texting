@@ -100,14 +100,25 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 	if !on(values, "texting_on") {
 		return sendResult{}, errTextingOff
 	}
+	var prior priorMsg
 	if o.RequestKey != "" {
-		if r, ok, err := s.priorSend(ctx, o.RequestKey); err != nil || ok {
-			return r, err
+		p, ok, err := s.priorSend(ctx, o.RequestKey)
+		if err != nil {
+			return sendResult{}, err
+		}
+		if ok {
+			if !p.resend() {
+				return p.answer(ctx, s)
+			}
+			prior = p
 		}
 	}
 	linked, err := s.providersLinked(ctx)
 	if err != nil {
 		return sendResult{}, err
+	}
+	if prior.res.MessageID != "" {
+		return s.resendPrior(ctx, values, linked, o, prior)
 	}
 	var conv convRow
 	var filed filedOn
@@ -173,17 +184,119 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 	return filed.on(sendResult{MessageID: id, ConversationID: conv.ID, Status: status}), err
 }
 
-func (s *Server) priorSend(ctx context.Context, key string) (sendResult, bool, error) {
-	var r sendResult
+// priorMsg is the text an earlier call with the same request key stored.
+type priorMsg struct {
+	res        sendResult
+	code, text string
+	providerID string
+}
+
+func (s *Server) priorSend(ctx context.Context, key string) (priorMsg, bool, error) {
+	var p priorMsg
 	var sendAt sql.NullTime
-	err := s.c.DB.QueryRowContext(ctx, `SELECT id,conversation_id,status,send_at,hold_reason FROM messages WHERE request_key=$1`, key).Scan(&r.MessageID, &r.ConversationID, &r.Status, &sendAt, &r.HoldReason)
+	err := s.c.DB.QueryRowContext(ctx, `SELECT id,conversation_id,status,send_at,hold_reason,COALESCE(error_code,''),COALESCE(error_text,''),COALESCE(provider_message_id,'')
+		FROM messages WHERE request_key=$1`, key).Scan(&p.res.MessageID, &p.res.ConversationID, &p.res.Status, &sendAt, &p.res.HoldReason, &p.code, &p.text, &p.providerID)
 	if err == sql.ErrNoRows {
-		return r, false, nil
+		return p, false, nil
 	}
 	if sendAt.Valid {
-		r.SendAt = &sendAt.Time
+		p.res.SendAt = &sendAt.Time
 	}
-	return r, err == nil, err
+	return p, err == nil, err
+}
+
+// retryableFailure says a failed text never reached the provider because of a temporary
+// fault, so sending it again can't send it twice.
+func retryableFailure(status, code, providerID string) bool {
+	return status == statusFailed && providerID == "" && (code == codeUnavailable || code == codeShareLinkUnavailable)
+}
+
+// resend says the earlier text should go to the provider again: its first try failed for
+// a temporary reason, or it stopped while being handed over. The provider's request_id is
+// the message id, so the provider sends it at most once.
+func (p priorMsg) resend() bool {
+	return p.res.Status == statusSending || retryableFailure(p.res.Status, p.code, p.providerID)
+}
+
+// answer is the honest result for an earlier text that won't be sent again: a text that
+// failed for good or was cancelled is an error, never a success.
+func (p priorMsg) answer(ctx context.Context, s *Server) (sendResult, error) {
+	switch p.res.Status {
+	case statusCancelled:
+		code := p.code
+		if code != "opted_out" {
+			code = "no_consent"
+		}
+		msg := "The text was cancelled before it went, so nothing was sent."
+		if p.text != "" {
+			msg = "The text was cancelled before it went, so nothing was sent. " + p.text
+		}
+		return p.res, &inputError{Status: http.StatusConflict, Code: code, Msg: msg, Extra: map[string]any{"message_id": p.res.MessageID}}
+	case statusFailed, statusUndeliver:
+		msg := p.text
+		if msg == "" {
+			msg = "The provider couldn't deliver the text."
+		}
+		return p.res, &inputError{Status: http.StatusUnprocessableEntity, Code: "send_failed", Msg: msg, Extra: map[string]any{"message_id": p.res.MessageID}}
+	}
+	return p.res, nil
+}
+
+// resendPrior sends an earlier text again under the same rules a new one passes:
+// opt-out, consent and quiet hours are checked again before it goes.
+func (s *Server) resendPrior(ctx context.Context, values map[string]string, linked []string, o outText, p priorMsg) (sendResult, error) {
+	conv, err := s.loadConv(ctx, p.res.ConversationID)
+	if err != nil {
+		return sendResult{}, err
+	}
+	if !contains(linked, conv.Provider) {
+		return sendResult{}, errTextingOff
+	}
+	res := sendResult{MessageID: p.res.MessageID, ConversationID: conv.ID}
+	state, err := s.consentState(ctx, conv.Outside)
+	if err != nil {
+		return sendResult{}, err
+	}
+	noConsent := on(values, "require_consent") && state != consentOptedIn
+	if state == consentOptedOut || (noConsent && o.Automated) {
+		code, msg := "no_consent", "This number has no consent on record. Record how the client agreed, then try again."
+		if state == consentOptedOut {
+			code, msg = "opted_out", "This number opted out by texting STOP. Nobody can text it until it texts START."
+		}
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_code=$2,error_text=$3,updated_at=$4 WHERE id=$1`, res.MessageID, code, msg, s.now()); err != nil {
+			return sendResult{}, err
+		}
+		return res, conflict(code, msg)
+	}
+	if noConsent {
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='held',hold_reason=$2,updated_at=$3 WHERE id=$1`, res.MessageID, holdNoConsent, s.now()); err != nil {
+			return sendResult{}, err
+		}
+		res.Status, res.HoldReason = statusHeld, holdNoConsent
+		return res, nil
+	}
+	_, loc, err := s.firm(ctx)
+	if err != nil {
+		return sendResult{}, err
+	}
+	until, quiet, err := quietUntil(values, s.now(), loc)
+	if err != nil {
+		return sendResult{}, err
+	}
+	if quiet && o.Automated {
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='scheduled',hold_reason=$2,send_at=$3,updated_at=$4 WHERE id=$1`, res.MessageID, holdQuiet, until, s.now()); err != nil {
+			return sendResult{}, err
+		}
+		res.Status, res.SendAt, res.HoldReason = statusScheduled, &until, holdQuiet
+		return res, nil
+	}
+	if quiet && !o.ConfirmQuiet {
+		return sendResult{}, &inputError{Status: http.StatusConflict, Code: "quiet_hours",
+			Msg:   "It's quiet hours for the firm until " + until.In(loc).Format("3:04 PM") + ". Send anyway only if the client expects it.",
+			Extra: map[string]any{"send_at": until.Format(time.RFC3339), "conversation_id": conv.ID}}
+	}
+	res.Status, err = s.deliver(ctx, res.MessageID, o.Token)
+	return res, err
 }
 
 // conversationFor finds or starts the conversation for a text with no conversation yet:
@@ -223,7 +336,9 @@ func (s *Server) conversationFor(ctx context.Context, values map[string]string, 
 		return convRow{}, filedOn{}, err
 	}
 	if o.MatterID != "" {
-		if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,matter_id=$3,state=CASE WHEN state='triage' THEN 'open' ELSE state END,
+		// A conversation marked not client business with no matter becomes a matter's
+		// conversation again when a text is filed on that matter, so it shows on the matter.
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,matter_id=$3,state=CASE WHEN state='triage' OR (state='not_client' AND matter_id IS NULL) THEN 'open' ELSE state END,
 			linked_by=CASE WHEN matter_id IS NULL THEN 'send' ELSE linked_by END,updated_at=$4 WHERE id=$1 AND (matter_id IS NULL OR matter_id=$3)`,
 			id, nullable(o.ContactID), o.MatterID, s.now()); err != nil {
 			return convRow{}, filedOn{}, err
@@ -353,7 +468,11 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 	for _, f := range files {
 		link, err := s.shareLink(ctx, tok, f)
 		if err != nil {
-			return s.failSend(ctx, msgID, "share_link_unavailable", "Togavsu couldn't make a share link for the attachment, so the text wasn't sent.", err)
+			code := codeShareLinkUnavailable
+			if !temporary(err) {
+				code = "share_link_refused"
+			}
+			return s.failSend(ctx, msgID, code, "Togavsu couldn't make a share link for the attachment, so the text wasn't sent.", err)
 		}
 		media = append(media, link)
 	}
@@ -392,6 +511,10 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 }
 
 func (s *Server) failSend(ctx context.Context, msgID, code, msg string, cause error) (string, error) {
+	retry := temporary(cause)
+	if retry && code != codeShareLinkUnavailable {
+		code = codeUnavailable
+	}
 	s.c.Log.Printf("texting: send %s failed: %s", msgID, code)
 	if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='failed',error_code=$2,error_text=$3,updated_at=$4 WHERE id=$1`, msgID, code, msg, s.now()); err != nil {
 		return "", err
@@ -400,7 +523,18 @@ func (s *Server) failSend(ctx context.Context, msgID, code, msg string, cause er
 	if errors.As(cause, &ae) && ae.Code == "too_large" {
 		return statusFailed, &inputError{Status: http.StatusUnprocessableEntity, Code: "too_large", Msg: msg}
 	}
-	return statusFailed, &inputError{Status: http.StatusBadGateway, Code: code, Msg: msg}
+	return statusFailed, &inputError{Status: http.StatusBadGateway, Code: code, Msg: msg, Retry: retry}
+}
+
+// temporary says a provider or core error may clear up by itself: the service didn't
+// answer, answered unavailable, asked to slow down or failed on its side. A refusal that
+// names a reason, such as invalid_input or too_large, isn't temporary.
+func temporary(err error) bool {
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		return true
+	}
+	return ae.Code == codeUnavailable || ae.Code == "core_unavailable" || ae.Status == http.StatusTooManyRequests || ae.Status >= http.StatusInternalServerError
 }
 
 // shareLink asks the core for a one-time share link (CORE-44). It is passed to the
@@ -422,10 +556,10 @@ func (s *Server) shareLink(ctx context.Context, tok, fileID string) (string, err
 // expect for these three replies. key ties the reply to the text it answers, so a retry
 // finishes a reply already written instead of writing a second one.
 func (s *Server) autoReply(ctx context.Context, convID, tmpl, key string) error {
-	var prior, status string
-	err := s.c.DB.QueryRowContext(ctx, `SELECT id,status FROM messages WHERE request_key=$1`, key).Scan(&prior, &status)
+	var prior, status, code, providerID string
+	err := s.c.DB.QueryRowContext(ctx, `SELECT id,status,COALESCE(error_code,''),COALESCE(provider_message_id,'') FROM messages WHERE request_key=$1`, key).Scan(&prior, &status, &code, &providerID)
 	switch {
-	case err == nil && status == statusSending:
+	case err == nil && (status == statusSending || retryableFailure(status, code, providerID)):
 		return swallowInput(s.deliver(ctx, prior, ""))
 	case err == nil:
 		return nil
@@ -454,11 +588,12 @@ func (s *Server) autoReply(ctx context.Context, convID, tmpl, key string) error 
 	return swallowInput(s.deliver(ctx, id, ""))
 }
 
-// swallowInput drops a send failure already recorded on the message; anything else is
-// returned for a retry.
+// swallowInput drops a send failure already recorded on the message for good. A
+// temporary failure, such as a provider outage, and anything else is returned, so the
+// delivery is retried and the reply stays owed.
 func swallowInput(_ string, err error) error {
 	var ie *inputError
-	if errors.As(err, &ie) {
+	if errors.As(err, &ie) && !ie.Retry {
 		return nil
 	}
 	return err
@@ -496,7 +631,11 @@ func (s *Server) sendDue(ctx context.Context) error {
 			continue
 		}
 		if state == consentOptedOut || (on(values, "require_consent") && state != consentOptedIn && d.by != byUser) {
-			if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_text=$2,updated_at=$3 WHERE id=$1`, d.id, "The number opted out or has no consent on record.", s.now()); err != nil {
+			code := "no_consent"
+			if state == consentOptedOut {
+				code = "opted_out"
+			}
+			if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_code=$4,error_text=$2,updated_at=$3 WHERE id=$1`, d.id, "The number opted out or has no consent on record.", s.now(), code); err != nil {
 				return err
 			}
 			continue

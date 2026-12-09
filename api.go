@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -525,12 +526,14 @@ func (s *Server) apiConsent(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	released, err := s.releaseHeld(ctx, v, e)
-	if err != nil {
+	if err != nil && !errors.Is(err, errTextingOff) {
 		s.fail(w, r, err)
 		return
 	}
 	msg := "Consent is recorded."
-	if released > zero {
+	if err != nil {
+		msg += " Texting is turned off, so any held text stays held. Record consent again after an admin turns texting on to send it."
+	} else if released > zero {
 		msg += " " + strconv.Itoa(released) + " held text went out or is waiting for quiet hours to end."
 	}
 	links := []link{}
@@ -542,8 +545,16 @@ func (s *Server) apiConsent(w http.ResponseWriter, r *http.Request, v viewer) {
 
 // releaseHeld sends the staff texts held for consent on e164, in the conversations the
 // viewer can see; a held text behind a wall they're outside waits for someone inside it.
-// Record consent releases only staff texts; automated texts were never held.
+// Record consent releases only staff texts; automated texts were never held. While
+// texting is off nothing is sent: the texts stay held and errTextingOff is returned.
 func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, error) {
+	values, _, err := s.settings(ctx)
+	if err != nil {
+		return zero, err
+	}
+	if !on(values, "texting_on") {
+		return zero, errTextingOff
+	}
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT m.id,m.conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.outside_e164=$1 AND m.status='held' AND m.sent_by='user' ORDER BY m.created_at,m.id`, e164)
 	if err != nil {
 		return zero, err
@@ -580,10 +591,6 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 		if ok {
 			list = append(list, h.id)
 		}
-	}
-	values, _, err := s.settings(ctx)
-	if err != nil {
-		return zero, err
 	}
 	_, loc, err := s.firm(ctx)
 	if err != nil {
@@ -853,7 +860,30 @@ func (s *Server) matterBeingDeleted(ctx context.Context, v viewer, matter string
 	return err
 }
 
+// fileReadable reads the file, and its matter if it has one, with the admin's own
+// context, so an admin outside a matter's wall can't release that matter's pictures.
+func (s *Server) fileReadable(ctx context.Context, v viewer, fileID string) error {
+	var f coreFile
+	if err := s.call(ctx, http.MethodGet, "/api/v1/files/"+url.PathEscape(fileID), v.Token, nil, &f); err != nil {
+		if isRefused(err) {
+			return errFileUnknown
+		}
+		return err
+	}
+	if f.MatterID != nil && *f.MatterID != "" {
+		if _, err := s.getMatter(ctx, v.Token, *f.MatterID); err != nil {
+			if isRefused(err) {
+				return errFileUnknown
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 var (
+	errFileUnknown = &inputError{Status: http.StatusNotFound, Code: "not_found",
+		Msg: "That file isn't there, or you can't see it or its matter. Texting keeps its link to the file."}
 	errMatterLive    = conflict("matter_live", "Texting keeps a matter's texts until Togavsu deletes the matter. Release them once the matter is deleted.")
 	errMatterUnknown = &inputError{Status: http.StatusNotFound, Code: "not_found",
 		Msg: "Texting can't find that matter, so its texts stay. Togavsu doesn't yet tell modules which matters it has deleted."}
@@ -872,6 +902,10 @@ func (s *Server) apiRelease(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	switch {
 	case in.FileID != "":
+		if err := s.fileReadable(r.Context(), v, in.FileID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		n, err := s.releaseFile(r.Context(), in.FileID)
 		if err != nil {
 			s.fail(w, r, err)

@@ -9,3 +9,7 @@ requirements. Provider contracts are in docs/contracts.
   a Postgres database to run the acceptance suite in acceptance/.
 
 Parts that wait on core changes are held in package/pending.yaml.
+
+Release by matter doesn't work yet. The core doesn't tell modules when a matter is
+being deleted, so Texting refuses to release a matter's texts and keeps them. Release
+by file works. See "Not working yet" in docs/SPEC.md.

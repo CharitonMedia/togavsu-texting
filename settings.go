@@ -31,7 +31,7 @@ var settingHelp = map[string]string{
 	"quiet_hours_start":         "Automated texts due after this time wait until quiet hours end. 24-hour time, like 20:00.",
 	"quiet_hours_end":           "Quiet hours end at this time the next morning. 24-hour time, like 08:00.",
 	"event_reminders_on":        "Text the matter's primary client before client meetings and court dates.",
-	"reminder_event_kinds":      "Calendar event kinds that get reminders, separated by commas.",
+	"reminder_event_kinds":      "Calendar event kinds that get reminders, separated by commas. List only kinds the client can see in the client portal, since each reminder texts the event to the client.",
 	"event_reminder_offsets":    "How long before the event each reminder goes, like 1d,2h. d is days, h hours, m minutes.",
 	"event_reminder_text":       "{event_label} is the event's client-facing title. {date}, {time} and {location_part} come from the event.",
 	"invoice_sent_notice_on":    "Text the client when an invoice is sent. The invoice email already goes.",

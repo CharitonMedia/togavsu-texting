@@ -136,3 +136,7 @@ Scopes: contacts:read, contacts:write (new contact from triage), matters:read, f
 - **Vendor API references:** 8am (LawPay) at api.8am.com, Google Calendar API v3, Microsoft Graph v1.0 calendar and subscription APIs, DocuSeal's API reference, Zoom Phone API and webhooks, Telnyx Messaging API v2.
 
 Criterion ids: CU3 for core update 3, PLN for payment plans and autopay, CAL for calendar sync, TRC for trust reconciliation, MOD-TXT for texting, MOD-ZSM for Zoom texting, MOD-TEL for Telnyx, MOD-SIG for signing, MOD-TPL for conditional templates, MOD-CPT for the client portal changes. Shared and cross-feature criteria are B3-ALL and B3-INT.
+
+## Not working yet
+
+- **Release by matter.** Section 8.11 says the module follows the core's matter delete and Release events. The pinned core gives modules no signal that a matter is being deleted: no deletion status, event or endpoint. Texting can't tell a deleted matter from one walled off from it, so POST /api/release with a matter_id is refused and every matter's texts stay. It starts working once the core gives modules that signal. It's listed in package/pending.yaml as texting.matter_release. Release by file_id works now.

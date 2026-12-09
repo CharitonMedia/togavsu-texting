@@ -98,6 +98,8 @@ type inputError struct {
 	Msg    string
 	Field  string
 	Extra  map[string]any
+	// Retry marks a send that failed for a temporary reason; the same send may be tried again.
+	Retry bool
 }
 
 func (e *inputError) Error() string { return e.Msg }

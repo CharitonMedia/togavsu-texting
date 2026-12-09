@@ -130,3 +130,10 @@ var (
 	uuidVariantMask = byte(uuidEnd*(two+two) - one)
 	uuidVariant     = byte(uuidEnd * uuidThird)
 )
+
+// codeUnavailable and codeShareLinkUnavailable mark a send that failed for a temporary
+// reason before the provider took it, so it may be sent again.
+const (
+	codeUnavailable          = "unavailable"
+	codeShareLinkUnavailable = "share_link_unavailable"
+)

@@ -195,20 +195,30 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 	res, err := s.sendText(ctx, outText{To: to, ContactID: in.ContactID, MatterID: in.MatterID, Body: body, Kind: in.Kind,
 		SentBy: byModule, Module: sender, UserID: userID, Automated: true, RequestKey: "contract:" + sender + ":" + requestID, Token: tok})
 	if err != nil {
+		// A text Texting stored keeps its message_id in the answer, so the consumer can
+		// match it; a temporary failure is unavailable and a retry with the same
+		// request_id sends that same text again, at most once.
+		var extra map[string]any
+		if res.MessageID != "" {
+			extra = map[string]any{"message_id": res.MessageID}
+		}
 		var ie *inputError
 		if errors.As(err, &ie) {
 			switch ie.Code {
 			case "no_consent", "opted_out", "no_number", "texting_off":
-				return contractErr(ie.Code, ie.Msg, nil)
+				return contractErr(ie.Code, ie.Msg, extra)
 			case "filed_elsewhere":
 				return contractErr("not_allowed", ie.Msg, nil)
 			}
-			if ie.Status < http.StatusInternalServerError && ie.Status != http.StatusBadGateway {
-				return contractErr("invalid_input", ie.Msg, nil)
+			if ie.Retry {
+				return contractErr("unavailable", ie.Msg+" Try again.", extra)
+			}
+			if ie.Status < http.StatusInternalServerError || ie.Status == http.StatusBadGateway {
+				return contractErr("invalid_input", ie.Msg, extra)
 			}
 		}
 		if res.MessageID != "" {
-			return contractErr("unavailable", "The provider didn't take the text.", map[string]any{"message_id": res.MessageID})
+			return contractErr("unavailable", "The provider didn't take the text. Try again.", extra)
 		}
 		return contractErr("unavailable", "Texting couldn't send the text. Try again.", nil)
 	}
@@ -217,8 +227,15 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 			map[string]any{"message_id": res.MessageID, "send_at": res.SendAt.UTC().Format(time.RFC3339)})
 	}
 	status := statusQueued
-	if res.Status == statusSent || res.Status == statusDelivered {
+	switch res.Status {
+	case statusSent, statusDelivered:
 		status = statusSent
+	case statusQueued:
+	case statusFailed, statusUndeliver:
+		return contractErr("invalid_input", "The provider couldn't deliver the text.", map[string]any{"message_id": res.MessageID})
+	default:
+		// Only a text the provider took is a success; anything else is refused above.
+		return contractErr("unavailable", "The text hasn't gone to the provider yet. Try again.", map[string]any{"message_id": res.MessageID})
 	}
 	return map[string]any{"ok": true, "result": map[string]any{"message_id": res.MessageID, "status": status}}
 }

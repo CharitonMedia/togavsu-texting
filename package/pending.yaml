@@ -14,3 +14,6 @@ pending:
   - runtime: texting.phone_lookup
     core: CORE-43
     reason: The matcher finds contacts by number through the contacts list filter; CORE-43's lookup-phone endpoint replaces it once the core serves it.
+  - runtime: texting.matter_release
+    core: A core signal to modules that a matter is being deleted
+    reason: Release by matter waits on that signal. The pinned core has no matter deletion status, event or endpoint, so Texting refuses to release a matter's texts and keeps them.

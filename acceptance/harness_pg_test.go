@@ -171,6 +171,26 @@ type fakeProvider struct {
 	gone   map[string]bool
 	flaky  map[string]int // media refs that answer unavailable this many more times
 	next   int
+	// down makes this many more sends answer unavailable without sending. lost makes this
+	// many more sends go out but lose the answer, as a timeout after the provider took it.
+	down, lost int
+	// answers holds each send's answer by request_id: a provider sends once per request_id
+	// and repeats the first answer (sms.provider.v1 and the shared request envelope rule).
+	answers map[string]map[string]any
+}
+
+// failSends makes the next n sends answer unavailable and send nothing.
+func (f *fakeProvider) failSends(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down = n
+}
+
+// loseAnswers makes the next n sends go out and answer unavailable.
+func (f *fakeProvider) loseAnswers(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lost = n
 }
 
 func (f *fakeProvider) Sends() []sent {
@@ -218,7 +238,7 @@ func (k *kit) installProvider(id string) *fakeProvider {
 	if id == providerB {
 		number = firmNumberB
 	}
-	f := &fakeProvider{id: id, number: number, media: map[string][]byte{}, gone: map[string]bool{}, flaky: map[string]int{}}
+	f := &fakeProvider{id: id, number: number, media: map[string][]byte{}, gone: map[string]bool{}, flaky: map[string]int{}, answers: map[string]map[string]any{}}
 	k.Serve(id, func(m coretest.Module) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasPrefix(r.URL.Path, "/contracts/sms/") {
@@ -258,9 +278,25 @@ func (k *kit) installProvider(id string) *fakeProvider {
 					Media    []string `json:"media"`
 				}
 				_ = json.Unmarshal(env.Input, &in)
+				if prev, ok := f.answers[env.RequestID]; ok {
+					contractReply(w, prev, "")
+					return
+				}
+				if f.down > 0 {
+					f.down--
+					contractReply(w, nil, "unavailable")
+					return
+				}
 				f.sends = append(f.sends, sent{NumberID: in.NumberID, To: in.To, Body: in.Body, Media: in.Media})
 				f.next++
-				contractReply(w, map[string]any{"provider_message_id": fmt.Sprintf("%s-out-%d", id, f.next), "status": "queued"}, "")
+				answer := map[string]any{"provider_message_id": fmt.Sprintf("%s-out-%d", id, f.next), "status": "queued"}
+				f.answers[env.RequestID] = answer
+				if f.lost > 0 {
+					f.lost--
+					contractReply(w, nil, "unavailable")
+					return
+				}
+				contractReply(w, answer, "")
 			case "media":
 				var in struct {
 					Ref string `json:"media_ref"`
