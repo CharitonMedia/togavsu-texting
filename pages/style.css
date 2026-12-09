@@ -1,0 +1,21 @@
+body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1a1a1a; background: #fafaf8; line-height: 1.4; }
+h1 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+label { display: block; margin: 0.4rem 0; }
+label.check { display: inline-block; margin-right: 1rem; }
+textarea, input, select { font: inherit; }
+textarea { width: 100%; max-width: 40rem; }
+.notice { padding: 0.6rem 0.9rem; background: #fff3cd; border-left: 4px solid #c49a00; }
+.error { color: #8a1c1c; }
+.note, .meta { color: #555; }
+.empty { color: #666; }
+table.convs { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+table.convs th, table.convs td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid #ddd; }
+.filters a { margin-right: 0.8rem; }
+.filters a[aria-current] { font-weight: bold; }
+.row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin: 0.4rem 0; }
+.row form, .row label { display: inline-flex; gap: 0.4rem; align-items: center; margin: 0; }
+.msg { max-width: 40rem; padding: 0.5rem 0.8rem; margin: 0.5rem 0; border-radius: 6px; background: #eef1f5; }
+.msg.out { margin-left: 4rem; background: #e7f3ea; }
+.msg p { margin: 0.2rem 0; }
+.setting { margin-bottom: 0.8rem; }
+body.widget { margin: 0.5rem; }

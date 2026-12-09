@@ -1,0 +1,27 @@
+{{define "thread"}}{{template "head" .}}
+{{with .Conv}}<p>{{.Display}} · texting from {{.NumberE164 | phone}}{{if .NumberLabel}} ({{.NumberLabel}}){{end}} · {{if .AssignedName}}Assigned to {{.AssignedName}}{{else}}Not assigned{{end}}</p>{{end}}
+<section class="thread">
+{{range .Messages}}<article class="msg {{.Direction}}"><p class="meta">{{if eq .Direction "in"}}Client{{else if .SentByName}}{{.SentByName}}{{else}}Firm{{end}} · {{when .At}} · {{.Status}}{{if .HoldReason}} ({{if eq .HoldReason "no_consent"}}waiting for consent{{else}}waiting for quiet hours to end{{end}}){{end}}{{if .SendAt}} · sends {{when .SendAt}}{{end}}</p>
+{{if .Body}}<p>{{.Body}}</p>{{end}}
+{{range .Media}}<p class="media">{{.Name}}{{if eq .State "staged"}} (filed when the conversation is linked to a matter){{end}}{{if .Detail}} · {{.Detail}}{{end}}</p>{{end}}
+{{if .ErrorText}}<p class="error">{{.ErrorText}}</p>{{end}}</article>{{else}}<p class="empty">No texts yet.</p>{{end}}
+</section>
+{{with .Consent}}<h2>Consent</h2><p>{{if eq .State "opted_in"}}Agreed to texts{{if .How}}: {{.How}}{{end}}{{if .By}} · recorded by {{.By}}{{end}}{{else if eq .State "opted_out"}}Opted out by texting STOP. Nobody can text this number until the client texts START.{{else}}No consent on record.{{end}}</p>{{end}}
+{{if and .Consent (ne .Consent.State "opted_out") (ne .Consent.State "opted_in")}}
+<form method="post" action="{{prefix}}/api/consent">{{template "auth" .}}<input type="hidden" name="conversation_id" value="{{.Conv.ID}}">
+<label>How did the client agree to texts? <input name="how" required></label>
+<label>Source <select name="source"><option value="staff">Staff recorded</option><option value="intake">Intake form</option><option value="portal">Portal</option></select></label>
+<button>Record consent</button></form>{{end}}
+{{if and .Consent (eq .Consent.State "opted_out")}}<p class="notice">This number opted out, so the compose box is closed.</p>
+{{else if eq .Conv.State "not_client"}}<p class="note">This conversation is marked not client business. Link it to a matter to text from it.</p>
+{{else}}<h2>Send a text</h2><form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/send">{{template "auth" .}}{{template "compose" .}}<button>Send</button></form>{{end}}
+{{if not .Conv.MatterID}}<h2>Link to a matter</h2>
+{{if .Candidates}}{{range .Candidates}}<h3>{{.ContactName}}</h3>{{$c := .ContactID}}{{range .Matters}}<form method="post" action="{{prefix}}/api/conversations/{{$.Conv.ID}}/link">{{template "auth" $}}<input type="hidden" name="matter_id" value="{{.ID}}"><input type="hidden" name="contact_id" value="{{$c}}"><button>Link to {{.Label}}</button></form>{{else}}<p class="note">No open matter for {{.ContactName}}.</p>{{end}}{{end}}
+{{else}}<p class="note">No contact has this number.</p>{{end}}
+<h2>New contact from this number</h2><form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/new-contact">{{template "auth" .}}<label>First name <input name="given_name"></label><label>Last name <input name="family_name"></label><button>Make contact</button></form>
+{{if ne .Conv.State "not_client"}}<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/not-client">{{template "auth" .}}<button>Not client business</button></form>{{end}}
+{{end}}
+<h2>Assign</h2><form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/assign">{{template "auth" .}}<label>Assign to <select name="user_id"><option value="">Nobody</option>{{$a := .Conv.AssignedID}}{{range .Users}}<option value="{{.ID}}"{{if eq .ID $a}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button>Assign</button></form>
+{{if or (eq .Conv.State "done") (eq .Conv.State "not_client")}}<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/reopen">{{template "auth" .}}<button>Reopen</button></form>{{else}}<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/done">{{template "auth" .}}<button>Mark done</button></form>{{end}}
+<p><a href="{{page "/"}}">Back to Texts</a></p>
+{{template "foot" .}}{{end}}

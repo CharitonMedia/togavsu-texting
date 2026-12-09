@@ -1,0 +1,111 @@
+package texting
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"strings"
+)
+
+type route struct {
+	Method  string
+	Path    string
+	Summary string
+	Admin   bool
+	h       func(http.ResponseWriter, *http.Request, viewer)
+	handler http.HandlerFunc
+}
+
+func (s *Server) routes() []route {
+	rs := []route{
+		{Method: "GET", Path: "/{$}", Summary: "Texts inbox page", h: s.inboxPage},
+		{Method: "GET", Path: "/conversations/{id}", Summary: "Conversation thread page", h: s.threadPage},
+		{Method: "GET", Path: "/matter", Summary: "Matter Texts tab", h: s.matterPage},
+		{Method: "GET", Path: "/contact-texts", Summary: "Contact phone row Texts panel", h: s.contactPage},
+		{Method: "GET", Path: "/widget/unread", Summary: "Unread texts widget", h: s.widgetPage},
+		{Method: "GET", Path: "/admin", Summary: "Texting admin page", Admin: true, h: s.adminPage},
+
+		{Method: "GET", Path: "/api/conversations", Summary: "List conversations (filter=all|mine|shared|triage|done)", h: s.apiConversations},
+		{Method: "GET", Path: "/api/conversations/{id}", Summary: "Read a conversation with its messages, consent and triage candidates", h: s.apiConversation},
+		{Method: "POST", Path: "/api/conversations/{id}/send", Summary: "Send a text on a conversation (body, file_ids, snippet_id, confirm_quiet, send_key)", h: s.apiSend},
+		{Method: "POST", Path: "/api/conversations/{id}/link", Summary: "Link a conversation to a contact and matter", h: s.apiLink},
+		{Method: "POST", Path: "/api/conversations/{id}/assign", Summary: "Assign a conversation to a user (user_id, empty to clear)", h: s.apiAssign},
+		{Method: "POST", Path: "/api/conversations/{id}/done", Summary: "Mark a conversation done", h: s.apiDone},
+		{Method: "POST", Path: "/api/conversations/{id}/reopen", Summary: "Reopen a done conversation", h: s.apiReopen},
+		{Method: "POST", Path: "/api/conversations/{id}/not-client", Summary: "Mark a conversation not client business", h: s.apiNotClient},
+		{Method: "POST", Path: "/api/conversations/{id}/new-contact", Summary: "Make a new contact from a conversation (given_name, family_name)", h: s.apiNewContact},
+		{Method: "POST", Path: "/api/conversations/{id}/read", Summary: "Mark a conversation read", h: s.apiRead},
+		{Method: "GET", Path: "/api/matters/{matter_id}/conversations", Summary: "List a matter's conversations and the contacts that can be texted", h: s.apiMatterConversations},
+		{Method: "POST", Path: "/api/matters/{matter_id}/send", Summary: "Text a contact on a matter (contact_id, body, file_ids, confirm_quiet, send_key)", h: s.apiMatterSend},
+		{Method: "GET", Path: "/api/contacts/{contact_id}/conversations", Summary: "List a contact's conversations and consent", h: s.apiContactConversations},
+		{Method: "GET", Path: "/api/consent", Summary: "Read a number's consent (e164)", h: s.apiConsentRead},
+		{Method: "POST", Path: "/api/consent", Summary: "Record a number's consent (e164 or conversation_id, how, source) and send held texts", h: s.apiConsent},
+		{Method: "GET", Path: "/api/unread", Summary: "Unread texts for the viewer", h: s.apiUnread},
+		{Method: "GET", Path: "/api/snippets", Summary: "List saved snippets", h: s.apiSnippets},
+		{Method: "POST", Path: "/api/snippets", Summary: "Save a snippet (title, body)", Admin: true, h: s.apiSnippetSave},
+		{Method: "POST", Path: "/api/snippets/{id}/delete", Summary: "Delete a snippet", Admin: true, h: s.apiSnippetDelete},
+		{Method: "GET", Path: "/api/numbers", Summary: "List firm numbers", Admin: true, h: s.apiNumbers},
+		{Method: "POST", Path: "/api/numbers/refresh", Summary: "Read numbers from every linked provider", Admin: true, h: s.apiNumbersRefresh},
+		{Method: "POST", Path: "/api/numbers/{id}", Summary: "Set a number shared or assigned (shared, user_id, label)", Admin: true, h: s.apiNumberSave},
+		{Method: "GET", Path: "/api/usage", Summary: "Monthly message count and cost", Admin: true, h: s.apiUsage},
+		{Method: "GET", Path: "/api/settings", Summary: "Read texting settings with defaults and help", Admin: true, h: s.apiSettings},
+		{Method: "POST", Path: "/api/settings", Summary: "Save texting settings", Admin: true, h: s.apiSettingsSave},
+		{Method: "POST", Path: "/api/release", Summary: "Release Texting's links to a file (file_id) or a matter (matter_id) so the core can purge it", Admin: true, h: s.apiRelease},
+	}
+	for i := range rs {
+		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
+	}
+	rs = append(rs,
+		route{Method: "GET", Path: "/api/openapi.json", Summary: "This document", handler: s.openapi},
+		route{Method: "GET", Path: "/api/{$}", Summary: "API index", handler: s.openapi},
+	)
+	return rs
+}
+
+func (s *Server) openapi(w http.ResponseWriter, r *http.Request) {
+	paths := map[string]any{}
+	for _, rt := range s.routes() {
+		if !strings.HasPrefix(rt.Path, "/api/") || strings.HasSuffix(rt.Path, "{$}") {
+			continue
+		}
+		p, _ := paths[rt.Path].(map[string]any)
+		if p == nil {
+			p = map[string]any{}
+			paths[rt.Path] = p
+		}
+		op := map[string]any{
+			"summary":    rt.Summary,
+			"parameters": []any{map[string]any{"name": "context", "in": "query", "required": true, "schema": map[string]string{"type": "string"}, "description": "Context token from POST /api/v1/modules/texting/context-tokens"}},
+			"responses":  map[string]any{"200": map[string]any{"description": "OK"}, "404": map[string]any{"description": "Not found or not visible to the viewer"}},
+		}
+		for _, seg := range strings.Split(rt.Path, "/") {
+			if strings.HasPrefix(seg, "{") {
+				name := strings.Trim(seg, "{}")
+				op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": name, "in": "path", "required": true, "schema": map[string]string{"type": "string"}})
+			}
+		}
+		if rt.Method == http.MethodPost {
+			op["requestBody"] = map[string]any{"content": map[string]any{
+				"application/json":                  map[string]any{"schema": map[string]string{"type": "object"}},
+				"application/x-www-form-urlencoded": map[string]any{"schema": map[string]string{"type": "object"}},
+			}}
+		}
+		if rt.Admin {
+			op["description"] = "Firm admins only."
+		}
+		p[strings.ToLower(rt.Method)] = op
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"openapi": "3.0.3",
+		"info":    map[string]any{"title": "Texting", "version": Version},
+		"servers": []any{map[string]string{"url": Prefix}},
+		"paths":   paths,
+	})
+}
+
+// newKey is a server-made idempotency key for a compose form.
+func newKey() string {
+	b := make([]byte, uuidEnd)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
