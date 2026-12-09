@@ -71,6 +71,18 @@ type sendResult struct {
 	Status         string     `json:"status"`
 	SendAt         *time.Time `json:"send_at,omitempty"`
 	HoldReason     string     `json:"hold_reason,omitempty"`
+	// FiledOnMatterID is set when the number's conversation was already filed on another
+	// matter the sender can see, so the text and the client's replies go there.
+	FiledOnMatterID string `json:"filed_on_matter_id,omitempty"`
+	FiledOnMatter   string `json:"filed_on_matter,omitempty"`
+}
+
+// filedOn is the other matter a text's conversation is filed on, if any.
+type filedOn struct{ id, label string }
+
+func (f filedOn) on(r sendResult) sendResult {
+	r.FiledOnMatterID, r.FiledOnMatter = f.id, f.label
+	return r
 }
 
 var errTextingOff = conflict("texting_off", "Texting is turned off or no texting provider is linked. An admin can turn it on from the Texting admin tab.")
@@ -98,6 +110,7 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 		return sendResult{}, err
 	}
 	var conv convRow
+	var filed filedOn
 	if o.Conv != "" {
 		if conv, err = s.loadConv(ctx, o.Conv); err != nil {
 			return sendResult{}, err
@@ -106,7 +119,7 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 			return sendResult{}, errTextingOff
 		}
 	} else {
-		if conv, err = s.conversationFor(ctx, values, linked, o); err != nil {
+		if conv, filed, err = s.conversationFor(ctx, values, linked, o); err != nil {
 			return sendResult{}, err
 		}
 	}
@@ -130,7 +143,7 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 		if err != nil {
 			return sendResult{}, err
 		}
-		return sendResult{MessageID: id, ConversationID: conv.ID, Status: statusHeld, HoldReason: holdNoConsent}, nil
+		return filed.on(sendResult{MessageID: id, ConversationID: conv.ID, Status: statusHeld, HoldReason: holdNoConsent}), nil
 	}
 	_, loc, err := s.firm(ctx)
 	if err != nil {
@@ -145,7 +158,7 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 		if err != nil {
 			return sendResult{}, err
 		}
-		return sendResult{MessageID: id, ConversationID: conv.ID, Status: statusScheduled, SendAt: &until, HoldReason: holdQuiet}, nil
+		return filed.on(sendResult{MessageID: id, ConversationID: conv.ID, Status: statusScheduled, SendAt: &until, HoldReason: holdQuiet}), nil
 	}
 	if quiet && !o.ConfirmQuiet {
 		return sendResult{}, &inputError{Status: http.StatusConflict, Code: "quiet_hours",
@@ -157,7 +170,7 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 		return sendResult{}, err
 	}
 	status, err := s.deliver(ctx, id, o.Token)
-	return sendResult{MessageID: id, ConversationID: conv.ID, Status: status}, err
+	return filed.on(sendResult{MessageID: id, ConversationID: conv.ID, Status: status}), err
 }
 
 func (s *Server) priorSend(ctx context.Context, key string) (sendResult, bool, error) {
@@ -175,45 +188,59 @@ func (s *Server) priorSend(ctx context.Context, key string) (sendResult, bool, e
 
 // conversationFor finds or starts the conversation for a text with no conversation yet:
 // the provider setting picks the provider, and the sender's assigned number goes first.
-func (s *Server) conversationFor(ctx context.Context, values map[string]string, linked []string, o outText) (convRow, error) {
+// A conversation already filed on another matter stays there: the text goes into it when
+// the sender can read that matter, and is refused when they can't, so a text and the
+// client's replies never land on a matter the sender can't see.
+func (s *Server) conversationFor(ctx context.Context, values map[string]string, linked []string, o outText) (convRow, filedOn, error) {
 	to := normalizeE164(o.To)
 	if !validE164(to) {
-		return convRow{}, conflict("no_number", "There's no mobile number to text.")
+		return convRow{}, filedOn{}, conflict("no_number", "There's no mobile number to text.")
 	}
 	provider := strings.TrimSpace(values["provider"])
 	if provider == "" && len(linked) == one {
 		provider = linked[zero]
 	}
 	if !contains(linked, provider) {
-		return convRow{}, errTextingOff
+		return convRow{}, filedOn{}, errTextingOff
 	}
 	number, err := s.pickNumber(ctx, provider, o.UserID)
 	if err != nil {
-		return convRow{}, err
+		return convRow{}, filedOn{}, err
 	}
 	if number == "" {
 		if err := s.refreshNumbers(ctx, provider); err != nil {
-			return convRow{}, err
+			return convRow{}, filedOn{}, err
 		}
 		if number, err = s.pickNumber(ctx, provider, o.UserID); err != nil {
-			return convRow{}, err
+			return convRow{}, filedOn{}, err
 		}
 	}
 	if number == "" {
-		return convRow{}, conflict("no_number", "Texting has no firm number to send from. An admin can refresh numbers on the Texting admin tab.")
+		return convRow{}, filedOn{}, conflict("no_number", "Texting has no firm number to send from. An admin can refresh numbers on the Texting admin tab.")
 	}
 	id, _, err := s.ensureConversation(ctx, number, to, false)
 	if err != nil {
-		return convRow{}, err
+		return convRow{}, filedOn{}, err
 	}
 	if o.MatterID != "" {
 		if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,matter_id=$3,state=CASE WHEN state='triage' THEN 'open' ELSE state END,
 			linked_by=CASE WHEN matter_id IS NULL THEN 'send' ELSE linked_by END,updated_at=$4 WHERE id=$1 AND (matter_id IS NULL OR matter_id=$3)`,
 			id, nullable(o.ContactID), o.MatterID, s.now()); err != nil {
-			return convRow{}, err
+			return convRow{}, filedOn{}, err
 		}
 	}
-	return s.loadConv(ctx, id)
+	c, err := s.loadConv(ctx, id)
+	if err != nil || o.MatterID == "" || c.MatterID == "" || c.MatterID == o.MatterID {
+		return c, filedOn{}, err
+	}
+	other, err := s.getMatter(ctx, o.Token, c.MatterID)
+	if err != nil {
+		if isRefused(err) {
+			return convRow{}, filedOn{}, conflict("filed_elsewhere", "This number's texts are filed on another matter you can't see, so the text wasn't sent. Someone who works on that matter can move the conversation.")
+		}
+		return convRow{}, filedOn{}, err
+	}
+	return c, filedOn{id: other.ID, label: other.Label()}, nil
 }
 
 func (s *Server) pickNumber(ctx context.Context, provider, userID string) (string, error) {

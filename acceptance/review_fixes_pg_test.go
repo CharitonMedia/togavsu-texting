@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -271,5 +272,39 @@ func TestModTxt10ConsentByNumberRespectsWalls(t *testing.T) {
 	k.decode(k.want(k.consent(coretest.Attorney, averyNumber), http.StatusOK), &rec)
 	if rec.Released != 1 || len(k.fakes[providerA].Sends()) != 1 {
 		t.Fatalf("the attorney released %d", rec.Released)
+	}
+}
+
+// MOD-TXT-10 and MOD-TXT-02: a text from another matter to a number whose conversation is
+// filed on a walled matter is refused for someone outside the wall and goes, saying where
+// it went, for someone inside it.
+func TestModTxt10SendToNumberFiledElsewhere(t *testing.T) {
+	k, w := setup(t)
+	k.received(providerA, "a-in-filed", averyNumber, "hello")
+	other := k.openMatter("Sample v. Placeholder (appeal)", w.County)
+	k.party(other, w.Avery, "client")
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	k.Wall(w.Matter, k.Attorney)
+	r := k.do(coretest.Staff, "POST", "/api/matters/"+other+"/send", map[string]any{"contact_id": w.Avery, "body": "About the appeal"})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body, "filed_elsewhere") {
+		t.Fatalf("staff send into a walled conversation: %d %s", r.Code, r.Body)
+	}
+	if code := errCode(k.smsSend(coretest.Staff, uuid(), map[string]any{"contact_id": w.Avery, "matter_id": other, "body": "About the appeal", "kind": "message"})); code != "not_allowed" {
+		t.Fatalf("sms.send.v1 into a walled conversation: %s", code)
+	}
+	if len(k.fakes[providerA].Sends()) != 0 {
+		t.Fatal("a refused text was sent")
+	}
+	var res struct {
+		Status          string `json:"status"`
+		FiledOnMatterID string `json:"filed_on_matter_id"`
+	}
+	k.decode(k.want(k.do(coretest.Attorney, "POST", "/api/matters/"+other+"/send", map[string]any{"contact_id": w.Avery, "body": "About the appeal"}), http.StatusOK), &res)
+	if res.FiledOnMatterID != w.Matter || len(k.fakes[providerA].Sends()) != 1 {
+		t.Fatalf("attorney send: %+v", res)
+	}
+	page := k.do(coretest.Attorney, "POST", "/api/matters/"+other+"/send", url.Values{"contact_id": {w.Avery}, "body": {"One more thing"}})
+	if !strings.Contains(page.Body, "filed on "+w.MatterNumber) {
+		t.Fatalf("the answer doesn't say where the text went: %s", page.Body)
 	}
 }

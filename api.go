@@ -128,6 +128,9 @@ func (s *Server) sendAndAnswer(w http.ResponseWriter, r *http.Request, v viewer,
 	case statusFailed, statusUndeliver:
 		msg = "The provider couldn't deliver the text."
 	}
+	if res.FiledOnMatter != "" {
+		msg += " This number's texts are filed on " + res.FiledOnMatter + ", so the text and any reply are there."
+	}
 	links := []link{}
 	if res.ConversationID != "" {
 		links = append(links, link{Href: pagePath("/conversations/"+res.ConversationID, v.Token), Text: "Open the conversation"})

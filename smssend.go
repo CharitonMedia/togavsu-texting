@@ -200,6 +200,8 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 			switch ie.Code {
 			case "no_consent", "opted_out", "no_number", "texting_off":
 				return contractErr(ie.Code, ie.Msg, nil)
+			case "filed_elsewhere":
+				return contractErr("not_allowed", ie.Msg, nil)
 			}
 			if ie.Status < http.StatusInternalServerError && ie.Status != http.StatusBadGateway {
 				return contractErr("invalid_input", ie.Msg, nil)
