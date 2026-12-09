@@ -1,0 +1,502 @@
+package texting
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/CharitonMedia/togavsu-texting/internal/ids"
+)
+
+// convRow is a conversation with its firm number.
+type convRow struct {
+	ID, NumberID, Outside, ContactID, MatterID, State, LinkedBy, Assigned string
+	LastAt                                                                sql.NullTime
+	Unread                                                                int
+	Provider, ProviderNumberID, NumberE164, NumberLabel, NumberUser       string
+	Shared                                                                bool
+}
+
+const convSelect = `SELECT c.id,c.number_id,c.outside_e164,COALESCE(c.contact_id,''),COALESCE(c.matter_id,''),c.state,c.linked_by,COALESCE(c.assigned_user_id,''),
+	c.last_message_at,c.unread_count,n.provider,n.provider_number_id,n.e164,n.label,COALESCE(n.user_id,''),n.shared
+	FROM conversations c JOIN numbers n ON n.id=c.number_id`
+
+func scanConv(sc interface{ Scan(...any) error }) (convRow, error) {
+	var c convRow
+	err := sc.Scan(&c.ID, &c.NumberID, &c.Outside, &c.ContactID, &c.MatterID, &c.State, &c.LinkedBy, &c.Assigned,
+		&c.LastAt, &c.Unread, &c.Provider, &c.ProviderNumberID, &c.NumberE164, &c.NumberLabel, &c.NumberUser, &c.Shared)
+	return c, err
+}
+
+func (s *Server) loadConv(ctx context.Context, id string) (convRow, error) {
+	c, err := scanConv(s.c.DB.QueryRowContext(ctx, convSelect+` WHERE c.id=$1`, id))
+	if err == sql.ErrNoRows {
+		return c, notFound()
+	}
+	return c, err
+}
+
+// outText is one text to send, from a person, an agent, a module or a reminder.
+type outText struct {
+	Conv         string
+	To           string
+	ContactID    string
+	MatterID     string
+	Body         string
+	Kind         string
+	SentBy       string
+	UserID       string
+	Module       string
+	Files        []string
+	Automated    bool
+	ConfirmQuiet bool
+	RequestKey   string
+	Token        string
+}
+
+type sendResult struct {
+	MessageID      string     `json:"message_id"`
+	ConversationID string     `json:"conversation_id"`
+	Status         string     `json:"status"`
+	SendAt         *time.Time `json:"send_at,omitempty"`
+	HoldReason     string     `json:"hold_reason,omitempty"`
+}
+
+var errTextingOff = conflict("texting_off", "Texting is turned off or no texting provider is linked. An admin can turn it on from the Texting admin tab.")
+
+// sendText runs every rule a text has to pass, in one place for staff, agents, modules
+// and reminders: texting on, the provider, attachments, opt-out, consent, quiet hours.
+func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
+	values, _, err := s.settings(ctx)
+	if err != nil {
+		return sendResult{}, err
+	}
+	if strings.TrimSpace(o.Body) == "" && len(o.Files) == zero {
+		return sendResult{}, unprocessable("Write a message or attach a file.")
+	}
+	if !on(values, "texting_on") {
+		return sendResult{}, errTextingOff
+	}
+	if o.RequestKey != "" {
+		if r, ok, err := s.priorSend(ctx, o.RequestKey); err != nil || ok {
+			return r, err
+		}
+	}
+	linked, err := s.providersLinked(ctx)
+	if err != nil {
+		return sendResult{}, err
+	}
+	var conv convRow
+	if o.Conv != "" {
+		if conv, err = s.loadConv(ctx, o.Conv); err != nil {
+			return sendResult{}, err
+		}
+		if !contains(linked, conv.Provider) {
+			return sendResult{}, errTextingOff
+		}
+	} else {
+		if conv, err = s.conversationFor(ctx, values, linked, o); err != nil {
+			return sendResult{}, err
+		}
+	}
+	o.Conv = conv.ID
+	if err := s.checkAttachments(ctx, values, conv, o); err != nil {
+		return sendResult{}, err
+	}
+	state, err := s.consentState(ctx, conv.Outside)
+	if err != nil {
+		return sendResult{}, err
+	}
+	if state == consentOptedOut {
+		return sendResult{}, conflict("opted_out", "This number opted out by texting STOP. Nobody can text it until it texts START.")
+	}
+	now := s.now()
+	if on(values, "require_consent") && state != consentOptedIn {
+		if o.Automated {
+			return sendResult{}, conflict("no_consent", "This number has no consent on record. Record how the client agreed, then try again.")
+		}
+		id, err := s.insertOut(ctx, o, conv, statusHeld, holdNoConsent, nil)
+		if err != nil {
+			return sendResult{}, err
+		}
+		return sendResult{MessageID: id, ConversationID: conv.ID, Status: statusHeld, HoldReason: holdNoConsent}, nil
+	}
+	_, loc, err := s.firm(ctx)
+	if err != nil {
+		return sendResult{}, err
+	}
+	until, quiet, err := quietUntil(values, now, loc)
+	if err != nil {
+		return sendResult{}, err
+	}
+	if quiet && o.Automated {
+		id, err := s.insertOut(ctx, o, conv, statusScheduled, holdQuiet, &until)
+		if err != nil {
+			return sendResult{}, err
+		}
+		return sendResult{MessageID: id, ConversationID: conv.ID, Status: statusScheduled, SendAt: &until, HoldReason: holdQuiet}, nil
+	}
+	if quiet && !o.ConfirmQuiet {
+		return sendResult{}, &inputError{Status: http.StatusConflict, Code: "quiet_hours",
+			Msg:   "It's quiet hours for the firm until " + until.In(loc).Format("3:04 PM") + ". Send anyway only if the client expects it.",
+			Extra: map[string]any{"send_at": until.Format(time.RFC3339), "conversation_id": conv.ID}}
+	}
+	id, err := s.insertOut(ctx, o, conv, statusSending, "", nil)
+	if err != nil {
+		return sendResult{}, err
+	}
+	status, err := s.deliver(ctx, id, o.Token)
+	return sendResult{MessageID: id, ConversationID: conv.ID, Status: status}, err
+}
+
+func (s *Server) priorSend(ctx context.Context, key string) (sendResult, bool, error) {
+	var r sendResult
+	var sendAt sql.NullTime
+	err := s.c.DB.QueryRowContext(ctx, `SELECT id,conversation_id,status,send_at,hold_reason FROM messages WHERE request_key=$1`, key).Scan(&r.MessageID, &r.ConversationID, &r.Status, &sendAt, &r.HoldReason)
+	if err == sql.ErrNoRows {
+		return r, false, nil
+	}
+	if sendAt.Valid {
+		r.SendAt = &sendAt.Time
+	}
+	return r, err == nil, err
+}
+
+// conversationFor finds or starts the conversation for a text with no conversation yet:
+// the provider setting picks the provider, and the sender's assigned number goes first.
+func (s *Server) conversationFor(ctx context.Context, values map[string]string, linked []string, o outText) (convRow, error) {
+	to := normalizeE164(o.To)
+	if !validE164(to) {
+		return convRow{}, conflict("no_number", "There's no mobile number to text.")
+	}
+	provider := strings.TrimSpace(values["provider"])
+	if provider == "" && len(linked) == one {
+		provider = linked[zero]
+	}
+	if !contains(linked, provider) {
+		return convRow{}, errTextingOff
+	}
+	number, err := s.pickNumber(ctx, provider, o.UserID)
+	if err != nil {
+		return convRow{}, err
+	}
+	if number == "" {
+		if err := s.refreshNumbers(ctx, provider); err != nil {
+			return convRow{}, err
+		}
+		if number, err = s.pickNumber(ctx, provider, o.UserID); err != nil {
+			return convRow{}, err
+		}
+	}
+	if number == "" {
+		return convRow{}, conflict("no_number", "Texting has no firm number to send from. An admin can refresh numbers on the Texting admin tab.")
+	}
+	id, _, err := s.ensureConversation(ctx, number, to)
+	if err != nil {
+		return convRow{}, err
+	}
+	if o.MatterID != "" {
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,matter_id=$3,state=CASE WHEN state='triage' THEN 'open' ELSE state END,
+			linked_by=CASE WHEN matter_id IS NULL THEN 'send' ELSE linked_by END,updated_at=$4 WHERE id=$1 AND (matter_id IS NULL OR matter_id=$3)`,
+			id, nullable(o.ContactID), o.MatterID, s.now()); err != nil {
+			return convRow{}, err
+		}
+	}
+	return s.loadConv(ctx, id)
+}
+
+func (s *Server) pickNumber(ctx context.Context, provider, userID string) (string, error) {
+	var id string
+	err := s.c.DB.QueryRowContext(ctx, `SELECT id FROM numbers WHERE provider=$1 AND (user_id=$2 OR shared) ORDER BY (user_id IS NOT DISTINCT FROM $2) DESC, shared DESC, created_at, id LIMIT 1`,
+		provider, nullable(userID)).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return id, err
+}
+
+// refreshNumbers asks the provider for its numbers and adds any Texting doesn't hold.
+func (s *Server) refreshNumbers(ctx context.Context, provider string) error {
+	var out struct {
+		Numbers []struct {
+			ProviderNumberID string  `json:"provider_number_id"`
+			E164             string  `json:"e164"`
+			Label            string  `json:"label"`
+			ProviderUserID   *string `json:"provider_user_id"`
+		} `json:"numbers"`
+	}
+	if err := s.providerCall(ctx, provider, "numbers", "", map[string]any{}, &out); err != nil {
+		return err
+	}
+	now := s.now()
+	for _, n := range out.Numbers {
+		var pu any
+		if n.ProviderUserID != nil {
+			pu = *n.ProviderUserID
+		}
+		if _, err := s.c.DB.ExecContext(ctx, `INSERT INTO numbers(id,created_at,updated_at,provider,provider_number_id,e164,label,provider_user_id,shared)
+			VALUES($1,$2,$2,$3,$4,$5,$6,$7,true) ON CONFLICT (provider,provider_number_id) DO UPDATE SET e164=EXCLUDED.e164,label=EXCLUDED.label,
+			provider_user_id=EXCLUDED.provider_user_id,updated_at=EXCLUDED.updated_at`,
+			ids.New(), now, provider, n.ProviderNumberID, normalizeE164(n.E164), n.Label, pu); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func (s *Server) insertOut(ctx context.Context, o outText, conv convRow, status, hold string, sendAt *time.Time) (string, error) {
+	id := ids.New()
+	now := s.now()
+	kind := o.Kind
+	if kind == "" {
+		kind = kindMessage
+	}
+	var at any
+	if sendAt != nil {
+		at = *sendAt
+	}
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,status,hold_reason,send_at,sent_by,sent_by_user_id,sent_by_module,request_key,timeline_state)
+		VALUES($1,$2,$2,$3,'out',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending')`,
+		id, now, conv.ID, o.Body, kind, conv.Provider, status, hold, at, o.SentBy, nullable(o.UserID), nullable(o.Module), nullable(o.RequestKey)); err != nil {
+		return "", err
+	}
+	for _, f := range o.Files {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO media(id,created_at,updated_at,message_id,direction,file_id,state) VALUES($1,$2,$2,$3,'out',$4,'attached')`, ids.New(), now, id, f); err != nil {
+			return "", err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET last_message_at=$2,updated_at=$2 WHERE id=$1`, conv.ID, now); err != nil {
+		return "", err
+	}
+	return id, tx.Commit()
+}
+
+// deliver hands one stored text to its provider. The provider's request_id is the
+// message id, so a retry never sends twice.
+func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error) {
+	var convID, body string
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT conversation_id,body FROM messages WHERE id=$1`, msgID).Scan(&convID, &body); err != nil {
+		return "", err
+	}
+	conv, err := s.loadConv(ctx, convID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='sending',updated_at=$2 WHERE id=$1`, msgID, s.now()); err != nil {
+		return "", err
+	}
+	media := []string{}
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT file_id FROM media WHERE message_id=$1 AND direction='out' AND file_id IS NOT NULL ORDER BY created_at,id`, msgID)
+	if err != nil {
+		return "", err
+	}
+	files := []string{}
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			rows.Close()
+			return "", err
+		}
+		files = append(files, f)
+	}
+	rows.Close()
+	for _, f := range files {
+		link, err := s.shareLink(ctx, tok, f)
+		if err != nil {
+			return s.failSend(ctx, msgID, "share_link_unavailable", "Togavsu couldn't make a share link for the attachment, so the text wasn't sent.", err)
+		}
+		media = append(media, link)
+	}
+	var out struct {
+		ProviderMessageID string `json:"provider_message_id"`
+		Status            string `json:"status"`
+	}
+	err = s.providerCall(ctx, conv.Provider, "send", msgID, map[string]any{
+		"provider_number_id": conv.ProviderNumberID, "to_e164": conv.Outside, "body": body, "media": media,
+	}, &out)
+	media = nil
+	if err != nil {
+		var ae *apiError
+		msg := "The provider didn't take the text."
+		code := "unavailable"
+		if errors.As(err, &ae) {
+			code, msg = ae.Code, ae.Message
+		}
+		return s.failSend(ctx, msgID, code, msg, err)
+	}
+	status := out.Status
+	switch status {
+	case statusQueued, statusSent, statusDelivered, statusFailed, statusUndeliver:
+	default:
+		status = statusQueued
+	}
+	if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET provider_message_id=$2,status=$3,hold_reason='',updated_at=$4 WHERE id=$1`, msgID, out.ProviderMessageID, status, s.now()); err != nil {
+		return "", err
+	}
+	if err := s.recountUsage(ctx, s.now()); err != nil {
+		return "", err
+	}
+	s.writeTimeline(ctx, tok, msgID)
+	return status, nil
+}
+
+func (s *Server) failSend(ctx context.Context, msgID, code, msg string, cause error) (string, error) {
+	s.c.Log.Printf("texting: send %s failed: %s", msgID, code)
+	if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='failed',error_code=$2,error_text=$3,updated_at=$4 WHERE id=$1`, msgID, code, msg, s.now()); err != nil {
+		return "", err
+	}
+	var ae *apiError
+	if errors.As(cause, &ae) && ae.Code == "too_large" {
+		return statusFailed, &inputError{Status: http.StatusUnprocessableEntity, Code: "too_large", Msg: msg}
+	}
+	return statusFailed, &inputError{Status: http.StatusBadGateway, Code: code, Msg: msg}
+}
+
+// shareLink asks the core for a one-time share link (CORE-44). It is passed to the
+// provider and never stored, logged or shown.
+func (s *Server) shareLink(ctx context.Context, tok, fileID string) (string, error) {
+	var out struct {
+		URL string `json:"url"`
+	}
+	if err := s.call(ctx, http.MethodGet, "/api/v1/files/"+url.PathEscape(fileID)+"/share-link", tok, nil, &out); err != nil {
+		return "", err
+	}
+	if out.URL == "" {
+		return "", errors.New("the core returned no share link")
+	}
+	return out.URL, nil
+}
+
+// autoReply answers a carrier keyword. It skips consent and quiet hours, which carriers
+// expect for these three replies.
+func (s *Server) autoReply(ctx context.Context, convID, tmpl string) error {
+	values, _, err := s.settings(ctx)
+	if err != nil {
+		return err
+	}
+	if !on(values, "texting_on") || strings.TrimSpace(tmpl) == "" {
+		return nil
+	}
+	f, _, err := s.firm(ctx)
+	if err != nil {
+		return err
+	}
+	conv, err := s.loadConv(ctx, convID)
+	if err != nil {
+		return err
+	}
+	id, err := s.insertOut(ctx, outText{Body: fill(tmpl, map[string]string{"firm_name": f.Name}), Kind: kindAutoReply, SentBy: bySystem}, conv, statusSending, "", nil)
+	if err != nil {
+		return err
+	}
+	_, err = s.deliver(ctx, id, "")
+	var ie *inputError
+	if errors.As(err, &ie) {
+		return nil
+	}
+	return err
+}
+
+// sendDue sends texts whose quiet-hours wait is over, checking opt-out and consent again.
+func (s *Server) sendDue(ctx context.Context) error {
+	ctx = withSettingsCache(ctx)
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT m.id,c.outside_e164,m.sent_by FROM messages m JOIN conversations c ON c.id=m.conversation_id
+		WHERE m.status='scheduled' AND m.send_at <= $1 ORDER BY m.send_at,m.id LIMIT $2`, s.now(), inboxBatch)
+	if err != nil {
+		return err
+	}
+	type due struct{ id, to, by string }
+	list := []due{}
+	for rows.Next() {
+		var d due
+		if err := rows.Scan(&d.id, &d.to, &d.by); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, d)
+	}
+	rows.Close()
+	values, _, err := s.settings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range list {
+		state, err := s.consentState(ctx, d.to)
+		if err != nil {
+			return err
+		}
+		if !on(values, "texting_on") {
+			continue
+		}
+		if state == consentOptedOut || (on(values, "require_consent") && state != consentOptedIn && d.by != byUser) {
+			if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_text=$2,updated_at=$3 WHERE id=$1`, d.id, "The number opted out or has no consent on record.", s.now()); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := s.deliver(ctx, d.id, ""); err != nil {
+			s.c.Log.Printf("texting: scheduled text %s: %v", d.id, err)
+		}
+	}
+	return nil
+}
+
+// writeTimeline adds texting.message_in or texting.message_out to the matter's timeline.
+// A walled matter refuses the module's own token; the event waits for someone inside the
+// wall to open the conversation, and is written with their context then.
+func (s *Server) writeTimeline(ctx context.Context, tok, msgID string) {
+	var dir, body, matter, state string
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT m.direction,m.body,COALESCE(c.matter_id,''),m.timeline_state FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=$1`, msgID).
+		Scan(&dir, &body, &matter, &state); err != nil || matter == "" || state != "pending" {
+		return
+	}
+	action := eventMessageIn
+	if dir == "out" {
+		action = eventMessageOut
+	}
+	summary := clip(body, timelineChars)
+	if strings.TrimSpace(summary) == "" {
+		summary = "Picture or file"
+	}
+	if err := s.writeEvent(ctx, tok, action, msgID, matter, summary); err != nil {
+		return
+	}
+	_, _ = s.c.DB.ExecContext(ctx, `UPDATE messages SET timeline_state='written',updated_at=$2 WHERE id=$1`, msgID, s.now())
+}
+
+// catchUp writes the waiting timeline events and files the staged pictures of a linked
+// conversation, with the viewer's context so a walled matter accepts them.
+func (s *Server) catchUp(ctx context.Context, tok, convID string) {
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT id FROM messages WHERE conversation_id=$1 AND timeline_state='pending' AND status NOT IN ('held','scheduled','cancelled','failed','sending') ORDER BY created_at`, convID)
+	if err != nil {
+		return
+	}
+	list := []string{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			list = append(list, id)
+		}
+	}
+	rows.Close()
+	for _, id := range list {
+		s.writeTimeline(ctx, tok, id)
+	}
+	s.fileStaged(ctx, tok, convID)
+}
