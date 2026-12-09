@@ -1,6 +1,8 @@
 package texting
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +143,27 @@ func TestParseDeliveryEnvelopes(t *testing.T) {
 	}
 	if _, err := parseDelivery([]byte(`{"contract":"sms.provider.v1","id":"e3","consumer_id":"someone-else","action":"x","payload":{}}`)); err == nil {
 		t.Fatal("a targeted event for another module isn't refused")
+	}
+}
+
+// PRD 13.2: Cursor isn't used to build this module, so no workflow runs the Cursor CLI or
+// asks for its key.
+func TestPRD132NoCursorWorkflow(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(".forgejo", "workflows", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ToLower(string(b))
+		if strings.Contains(text, "cursor-agent") || strings.Contains(text, "cursor_api_key") {
+			t.Errorf("%s still runs the Cursor lane", f)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(".forgejo", "workflows", "lane.yml")); !os.IsNotExist(err) {
+		t.Error("the Cursor lane workflow is still here")
 	}
 }

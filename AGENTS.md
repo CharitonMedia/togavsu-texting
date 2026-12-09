@@ -1,6 +1,6 @@
 # Build rules for this repository
 
-This repository is one Togavsu marketplace module, Texting (`texting`). Cursor lane agents build it; Claude Code
+This repository is one Togavsu marketplace module, Texting (`texting`). Claude Code sessions run by the integration lead build it; Claude Code
 checks every pull request before it merges. docs/SPEC.md is this module's part of the approved batch 3 PRD and wins
 over every other source on what it states.
 
