@@ -398,3 +398,14 @@ func TestModTxt10ListPagesPastWalledConversations(t *testing.T) {
 		t.Fatal("the inbox page has no link to older conversations")
 	}
 }
+
+// PRD 8.10: the matter's Texts tab links to the client portal's secure messages for that
+// matter, through the core's address for the client-portal module's Messages matter tab.
+func TestPRD810MatterTabLinksPortalMessages(t *testing.T) {
+	k, w := setup(t)
+	page := k.want(k.do(coretest.Staff, "GET", "/matter?matter_id="+w.Matter, nil), http.StatusOK)
+	want := `href="/modules/client-portal/tabs/messages?matter_id=` + w.Matter + `" target="_top"`
+	if !strings.Contains(page.Body, want) {
+		t.Fatalf("the Texts tab has no link to the portal's secure messages: %s", page.Body)
+	}
+}
