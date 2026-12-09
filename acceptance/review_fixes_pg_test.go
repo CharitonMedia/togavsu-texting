@@ -234,3 +234,42 @@ func TestModTxt12MonthInFirmTimeAndCurrencies(t *testing.T) {
 		t.Fatalf("usage %v, want %v", got, want)
 	}
 }
+
+// MOD-TXT-10 and MOD-TXT-03: consent for a bare number is read and recorded only by
+// someone who can see a contact or conversation with it, and Record consent releases only
+// the held texts in conversations the recorder can see.
+func TestModTxt10ConsentByNumberRespectsWalls(t *testing.T) {
+	k, w := setup(t)
+	// Avery is also the client on an open matter staff can see; Riley is only on the
+	// walled matter.
+	other := k.openMatter("Sample v. Placeholder (appeal)", w.County)
+	k.party(other, w.Avery, "client")
+	k.Wall(w.Matter, k.Attorney)
+	if r := k.do(coretest.Staff, "GET", "/api/consent?e164="+rileyNumber, nil); r.Code != http.StatusNotFound {
+		t.Fatalf("staff read consent for a walled number: %d %s", r.Code, r.Body)
+	}
+	if r := k.consent(coretest.Staff, rileyNumber); r.Code != http.StatusNotFound {
+		t.Fatalf("staff recorded consent for a walled number: %d %s", r.Code, r.Body)
+	}
+	k.want(k.do(coretest.Attorney, "GET", "/api/consent?e164="+rileyNumber, nil), http.StatusOK)
+
+	// The held text is in the walled matter's conversation.
+	var res struct {
+		Status string `json:"status"`
+	}
+	k.decode(k.want(k.do(coretest.Attorney, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Sealed filing update"}), http.StatusOK), &res)
+	if res.Status != "held" {
+		t.Fatalf("attorney send %s, want held", res.Status)
+	}
+	var rec struct {
+		Released int `json:"released"`
+	}
+	k.decode(k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK), &rec)
+	if rec.Released != 0 || len(k.fakes[providerA].Sends()) != 0 {
+		t.Fatalf("staff outside the wall released %d held texts: %+v", rec.Released, k.fakes[providerA].Sends())
+	}
+	k.decode(k.want(k.consent(coretest.Attorney, averyNumber), http.StatusOK), &rec)
+	if rec.Released != 1 || len(k.fakes[providerA].Sends()) != 1 {
+		t.Fatalf("the attorney released %d", rec.Released)
+	}
+}

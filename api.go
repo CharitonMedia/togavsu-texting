@@ -410,12 +410,57 @@ func (s *Server) apiConsentRead(w http.ResponseWriter, r *http.Request, v viewer
 		s.fail(w, r, unprocessable("Give the number in E.164 form, like +15555550100."))
 		return
 	}
+	if err := s.numberReadable(r.Context(), v, e); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	cv, err := s.consentView(r.Context(), v.Token, e)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cv)
+}
+
+// numberReadable lets a viewer read or record consent for a bare number only when the core
+// shows them a contact holding it, or they can see a conversation with it. A number known
+// only behind a wall they're outside is not found.
+func (s *Server) numberReadable(ctx context.Context, v viewer, e164 string) error {
+	contacts, err := s.contactsByPhone(ctx, v.Token, e164)
+	if err != nil {
+		return err
+	}
+	if len(contacts) > zero {
+		return nil
+	}
+	rows, err := s.c.DB.QueryContext(ctx, convSelect+` WHERE c.outside_e164=$1 ORDER BY c.id`, e164)
+	if err != nil {
+		return err
+	}
+	list := []convRow{}
+	for rows.Next() {
+		c, err := scanConv(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	a := s.access(v.Token)
+	for _, c := range list {
+		_, ok, err := a.visible(ctx, c)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return notFound()
 }
 
 // apiConsent records how a client agreed to texts and sends the staff texts held for it.
@@ -444,6 +489,12 @@ func (s *Server) apiConsent(w http.ResponseWriter, r *http.Request, v viewer) {
 	if !validE164(e) {
 		s.fail(w, r, unprocessable("Give the number in E.164 form, like +15555550100."))
 		return
+	}
+	if in.ConversationID == "" {
+		if err := s.numberReadable(ctx, v, e); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	if strings.TrimSpace(in.How) == "" {
 		s.fail(w, r, unprocessable("Say how the client agreed to texts, like \"Said yes on the phone on May 2\"."))
@@ -486,23 +537,47 @@ func (s *Server) apiConsent(w http.ResponseWriter, r *http.Request, v viewer) {
 	s.done(w, r, http.StatusOK, map[string]any{"e164": e, "state": consentOptedIn, "released": released}, msg, links)
 }
 
-// releaseHeld sends the staff texts held for consent on e164. Record consent releases only
-// staff texts; automated texts were never held.
+// releaseHeld sends the staff texts held for consent on e164, in the conversations the
+// viewer can see; a held text behind a wall they're outside waits for someone inside it.
+// Record consent releases only staff texts; automated texts were never held.
 func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, error) {
-	rows, err := s.c.DB.QueryContext(ctx, `SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.outside_e164=$1 AND m.status='held' AND m.sent_by='user' ORDER BY m.created_at`, e164)
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT m.id,m.conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.outside_e164=$1 AND m.status='held' AND m.sent_by='user' ORDER BY m.created_at,m.id`, e164)
 	if err != nil {
 		return zero, err
 	}
-	list := []string{}
+	type held struct{ id, conv string }
+	all := []held{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var h held
+		if err := rows.Scan(&h.id, &h.conv); err != nil {
 			rows.Close()
 			return zero, err
 		}
-		list = append(list, id)
+		all = append(all, h)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return zero, err
+	}
+	a := s.access(v.Token)
+	seen := map[string]bool{}
+	list := []string{}
+	for _, h := range all {
+		ok, known := seen[h.conv]
+		if !known {
+			c, err := s.loadConv(ctx, h.conv)
+			if err != nil {
+				return zero, err
+			}
+			if _, ok, err = a.visible(ctx, c); err != nil {
+				return zero, err
+			}
+			seen[h.conv] = ok
+		}
+		if ok {
+			list = append(list, h.id)
+		}
+	}
 	values, _, err := s.settings(ctx)
 	if err != nil {
 		return zero, err
