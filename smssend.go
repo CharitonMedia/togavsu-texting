@@ -45,7 +45,7 @@ func (s *Server) smsSend(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	sender, err := modulekit.VerifyWebhookSender(s.c.WebhookSecret, r.Header, body, s.now(), tol)
+	sender, err := modulekit.VerifyWebhookSender(s.c.WebhookSecret, r.Header, body, time.Now(), tol)
 	if err != nil || sender == "core" || sender != r.Header.Get("X-Togavsu-Contract-Consumer") ||
 		r.Header.Get("X-Togavsu-Contract") != contractSend || r.Header.Get("X-Togavsu-Contract-Operation") != "send" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthorized", "message": "The contract call isn't signed for sms.send.v1 send."})

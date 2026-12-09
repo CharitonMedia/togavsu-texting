@@ -86,6 +86,10 @@ func (s *Server) onCalendarEvent(ctx context.Context, id string) error {
 // and a text it left waiting for quiet hours to end is cancelled.
 func (s *Server) schedule(ctx context.Context, kind, record, key, matter string, due time.Time) error {
 	now := s.now()
+	if due.IsZero() {
+		// A notice goes on the next pass.
+		due = now
+	}
 	var prevDue sql.NullTime
 	var prevState, prevMsg string
 	err := s.c.DB.QueryRowContext(ctx, `SELECT due_at,state,COALESCE(message_id,'') FROM reminder_schedule WHERE kind=$1 AND record_id=$2 AND offset_key=$3`, kind, record, key).
@@ -195,7 +199,7 @@ func (s *Server) onInvoice(ctx context.Context, id string, payload json.RawMessa
 		return s.cancelInvoice(ctx, id, "The invoice has no balance due.")
 	}
 	if sent && on(values, "invoice_sent_notice_on") {
-		if err := s.schedule(ctx, reminderInvSent, id, "sent", *inv.MatterID, s.now()); err != nil {
+		if err := s.schedule(ctx, reminderInvSent, id, "sent", *inv.MatterID, time.Time{}); err != nil {
 			return err
 		}
 	}
@@ -260,7 +264,7 @@ func (s *Server) onPlanNotice(ctx context.Context, kind, rec string, payload jso
 	if p.PlanID == "" || p.MatterID == "" {
 		return unprocessable("a plan notice needs plan_id and matter_id")
 	}
-	return s.schedule(ctx, kind, p.PlanID, "notice", p.MatterID, s.now())
+	return s.schedule(ctx, kind, p.PlanID, "notice", p.MatterID, time.Time{})
 }
 
 // portalLink is the client portal address for a record (CORE-42). Texting never builds one.

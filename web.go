@@ -67,7 +67,13 @@ func (s *Server) viewer(r *http.Request) (viewer, error) {
 	if tok == "" {
 		return viewer{}, errNoViewer
 	}
-	return s.verifyContext(r.Context(), tok, r.Header.Get(modulekit.FrameSessionCSRFHeader))
+	csrf := r.Header.Get(modulekit.FrameSessionCSRFHeader)
+	if csrf == "" && formRequest(r) {
+		// The core checked the form's own csrf field before forwarding the post, so a
+		// page drawn in answer (the quiet-hours confirm) carries the same token on.
+		csrf = r.PostFormValue("csrf")
+	}
+	return s.verifyContext(r.Context(), tok, csrf)
 }
 
 func (s *Server) verifyContext(ctx context.Context, tok, csrf string) (viewer, error) {

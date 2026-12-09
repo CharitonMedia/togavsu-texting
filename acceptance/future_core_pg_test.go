@@ -1,0 +1,217 @@
+package acceptance
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/CharitonMedia/togavsu/pkg/modulekit"
+	"github.com/CharitonMedia/togavsu/pkg/modulekit/coretest"
+)
+
+// futureCore stands in front of the real composed core and answers only the endpoints the
+// PRD adds in CORE-42 (portal links) and CORE-44 (file share links), plus an invoice due
+// date (CORE-41), which the pinned core doesn't serve yet. Every other request goes to the
+// real core unchanged. Each endpoint is off until a test turns it on, so the rest of the
+// suite runs against the pinned core alone. The shapes follow the PRD; they move to
+// coretest when the core merges those items.
+type futureCore struct {
+	*httptest.Server
+	mu       sync.Mutex
+	core     *url.URL
+	on       bool
+	invoices map[string]map[string]any
+	shares   []string
+}
+
+func newFutureCore(t *testing.T, coreURL string) *futureCore {
+	f := &futureCore{invoices: map[string]map[string]any{}}
+	f.setCore(coreURL)
+	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *futureCore) setCore(raw string) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		panic(err)
+	}
+	f.mu.Lock()
+	f.core = u
+	f.mu.Unlock()
+}
+
+func (f *futureCore) enable() {
+	f.mu.Lock()
+	f.on = true
+	f.mu.Unlock()
+}
+
+func (f *futureCore) invoice(id string, inv map[string]any) {
+	f.mu.Lock()
+	f.invoices[id] = inv
+	f.mu.Unlock()
+}
+
+func (f *futureCore) shareLinks() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.shares...)
+}
+
+func (f *futureCore) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	on, core := f.on, f.core
+	inv, isInvoice := f.invoices[strings.TrimPrefix(r.URL.Path, "/api/v1/invoices/")]
+	f.mu.Unlock()
+	if on && r.Header.Get("Authorization") != "" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/portal/links":
+			q := r.URL.Query()
+			writeOK(w, map[string]string{"url": "https://portal.example.test/portal/pay?kind=" + q.Get("kind") + "&id=" + q.Get("id")})
+			return
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/files/") && strings.HasSuffix(r.URL.Path, "/share-link"):
+			link := "https://files.example.test/s/" + strings.ReplaceAll(uuid(), "-", "") + "?sig=" + strings.ReplaceAll(uuid(), "-", "")
+			f.mu.Lock()
+			f.shares = append(f.shares, link)
+			f.mu.Unlock()
+			writeOK(w, map[string]string{"url": link, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			return
+		case r.Method == http.MethodGet && isInvoice:
+			writeOK(w, inv)
+			return
+		}
+	}
+	httputil.NewSingleHostReverseProxy(core).ServeHTTP(w, r)
+}
+
+func writeOK(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// coreEvent delivers a core event to Texting signed as the core, as the core's pump
+// does, for the CORE-41 events the pinned core doesn't emit yet.
+func (k *kit) coreEvent(action, recordType, recordID, matter string) {
+	k.t.Helper()
+	body, _ := json.Marshal(map[string]any{"id": uuid(), "action": action, "record_type": recordType, "record_id": recordID,
+		"matter_id": matter, "occurred_at": time.Now().UTC().Format(time.RFC3339), "module": ""})
+	req := httptest.NewRequest(http.MethodPost, "/events", bytes.NewReader(body))
+	for key, v := range modulekit.SignCoreWebhookHeaders(k.secret, time.Now(), body) {
+		req.Header[key] = v
+	}
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	k.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		k.t.Fatalf("core event %s: %d %s", action, rec.Code, rec.Body.String())
+	}
+	k.tick()
+}
+
+// MOD-TXT-07: an invoice reminder carries the CORE-42 link for that invoice and stops
+// once the balance is zero. Runs on the CORE-41 and CORE-42 fixture above.
+func TestModTxt07InvoiceReminderLinkAndStop(t *testing.T) {
+	k, w := setup(t)
+	k.future.enable()
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	loc, _ := time.LoadLocation("America/Chicago")
+	n := time.Now().In(loc)
+	dueDay := time.Date(n.Year(), n.Month(), n.Day()+10, 0, 0, 0, 0, loc)
+	const inv = "6d1b9a52-6a52-4c39-9d3e-1f0c2b7a7a07"
+	k.future.invoice(inv, map[string]any{"id": inv, "number": "INV-0007", "status": "sent", "balance_due_cents": 12500,
+		"matter_id": w.Matter, "due_on": dueDay.Format("2006-01-02")})
+	k.coreEvent("invoices.due_soon", "invoice", inv, w.Matter)
+	if n := k.count(`SELECT COUNT(*) FROM reminder_schedule WHERE record_id=$1 AND state='scheduled'`, inv); n != 3 {
+		t.Fatalf("%d invoice reminders scheduled, want 3", n)
+	}
+	k.clock.Set(dueDay.AddDate(0, 0, -3).Add(9 * time.Hour))
+	k.tick()
+	sends := k.fakes[providerA].Sends()
+	if len(sends) != 1 || !strings.Contains(sends[0].Body, "INV-0007") || !strings.Contains(sends[0].Body, "$125.00") ||
+		!strings.Contains(sends[0].Body, "https://portal.example.test/portal/pay?kind=invoice&id="+inv) {
+		t.Fatalf("invoice reminder: %+v", sends)
+	}
+	k.future.invoice(inv, map[string]any{"id": inv, "number": "INV-0007", "status": "paid", "balance_due_cents": 0,
+		"matter_id": w.Matter, "due_on": dueDay.Format("2006-01-02")})
+	k.clock.Set(dueDay.Add(9 * time.Hour))
+	k.tick()
+	k.clock.Set(dueDay.AddDate(0, 0, 7).Add(9 * time.Hour))
+	k.tick()
+	if len(k.fakes[providerA].Sends()) != 1 {
+		t.Fatal("an invoice reminder went after the balance reached zero")
+	}
+	if n := k.count(`SELECT COUNT(*) FROM reminder_schedule WHERE record_id=$1 AND state='cancelled'`, inv); n != 2 {
+		t.Fatalf("%d reminders cancelled, want 2", n)
+	}
+}
+
+// Payment plan notices follow payments.plan_offered with the plan's portal link.
+func TestPlanOfferedNotice(t *testing.T) {
+	k, w := setup(t)
+	k.future.enable()
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	const plan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b01"
+	k.coreEvent("payments.plan_offered", "payment_plan", plan, w.Matter)
+	sends := k.fakes[providerA].Sends()
+	if len(sends) != 1 || !strings.Contains(sends[0].Body, "https://portal.example.test/portal/pay?kind=plan&id="+plan) {
+		t.Fatalf("plan notice: %+v", sends)
+	}
+}
+
+// MOD-TXT-13: an attachment goes to the provider as a CORE-44 share link, and no module
+// table, log, page or response holds that link.
+func TestModTxt13ShareLinkNeverKept(t *testing.T) {
+	k, w := setup(t)
+	k.future.enable()
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	shared := k.file(w.Matter, "Signed engagement letter.pdf", true)
+	resp := k.want(k.do(coretest.Staff, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Your copy", "file_ids": []string{shared}}), http.StatusOK)
+	links := k.future.shareLinks()
+	sends := k.fakes[providerA].Sends()
+	if len(links) != 1 || len(sends) != 1 || len(sends[0].Media) != 1 || sends[0].Media[0] != links[0] {
+		t.Fatalf("links %v, sends %+v", links, sends)
+	}
+	link := links[0]
+	token := link[strings.LastIndex(link, "/")+1:]
+	conv := k.convFor(averyNumber)
+	bodies := []string{resp.Body, k.logs.String()}
+	for _, p := range []string{"/conversations/" + conv, "/api/conversations/" + conv, "/matter?matter_id=" + w.Matter, "/"} {
+		bodies = append(bodies, k.do(coretest.Staff, "GET", p, nil).Body)
+	}
+	for _, b := range bodies {
+		if strings.Contains(b, "files.example.test") || strings.Contains(b, token) {
+			t.Fatal("a page, response or log holds the share link")
+		}
+	}
+	rows, err := k.mdb().Query(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema() AND data_type IN ('text','jsonb','bytea','character varying')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type col struct{ table, column string }
+	cols := []col{}
+	for rows.Next() {
+		var c col
+		if err := rows.Scan(&c.table, &c.column); err != nil {
+			t.Fatal(err)
+		}
+		cols = append(cols, c)
+	}
+	rows.Close()
+	for _, c := range cols {
+		if n := k.count(`SELECT COUNT(*) FROM "` + c.table + `" WHERE strpos(encode(convert_to("` + c.column + `"::text,'UTF8'),'escape'), 'files.example.test') > 0`); n != 0 {
+			t.Fatalf("%s.%s holds the share link", c.table, c.column)
+		}
+	}
+	if k.count(`SELECT COUNT(*) FROM media WHERE direction='out' AND file_id=$1 AND state='attached'`, shared) != 1 {
+		t.Fatal("the outbound attachment isn't recorded by its file id")
+	}
+}

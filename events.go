@@ -43,12 +43,14 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "unreadable", "message": "The delivery couldn't be read."})
 		return
 	}
+	// The signature's freshness is checked against the wall clock; Config.Now is the
+	// business clock reminders and quiet hours use.
 	tol, err := s.skew()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": "The clock tolerance is broken."})
 		return
 	}
-	sender, err := modulekit.VerifyWebhookSender(s.c.WebhookSecret, r.Header, body, s.now(), tol)
+	sender, err := modulekit.VerifyWebhookSender(s.c.WebhookSecret, r.Header, body, time.Now(), tol)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "bad_signature", "message": "The delivery's signature doesn't verify."})
 		return
@@ -100,6 +102,7 @@ func parseDelivery(body []byte) (inboxItem, error) {
 		Payload    json.RawMessage `json:"payload"`
 		RecordType string          `json:"record_type"`
 		RecordID   string          `json:"record_id"`
+		MatterID   string          `json:"matter_id"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
 		return inboxItem{}, errors.New("The delivery isn't JSON.")
@@ -107,7 +110,7 @@ func parseDelivery(body []byte) (inboxItem, error) {
 	it := inboxItem{}
 	switch {
 	case env.Contract != "" && env.EventID != "":
-		it = inboxItem{EventID: env.EventID, Contract: env.Contract, Action: env.Event, Payload: env.Data}
+		it = inboxItem{EventID: env.EventID, Contract: env.Contract, Action: strings.TrimPrefix(env.Event, env.Contract+"."), Payload: env.Data}
 	case env.Contract != "":
 		if env.ConsumerID != ID {
 			return it, errors.New("The contract event isn't addressed to Texting.")
@@ -115,6 +118,10 @@ func parseDelivery(body []byte) (inboxItem, error) {
 		it = inboxItem{EventID: env.ID, Contract: env.Contract, Action: strings.TrimPrefix(env.Action, env.Contract+"."), Payload: env.Payload}
 	default:
 		it = inboxItem{EventID: env.ID, Action: env.Action, RecordType: env.RecordType, RecordID: env.RecordID, Payload: env.Data}
+		if (len(env.Data) == zero || string(env.Data) == "null") && env.MatterID != "" {
+			// A core event names its record and matter; the matter rides along as the payload.
+			it.Payload, _ = json.Marshal(map[string]string{"matter_id": env.MatterID})
+		}
 	}
 	if it.EventID == "" || it.Action == "" {
 		return it, errors.New("The delivery has no event id or action.")

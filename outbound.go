@@ -475,6 +475,9 @@ func (s *Server) writeTimeline(ctx context.Context, tok, msgID string) {
 		summary = "Picture or file"
 	}
 	if err := s.writeEvent(ctx, tok, action, msgID, matter, summary); err != nil {
+		if !isRefused(err) {
+			s.c.Log.Printf("texting: timeline for message %s: %v", msgID, err)
+		}
 		return
 	}
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE messages SET timeline_state='written',updated_at=$2 WHERE id=$1`, msgID, s.now())
