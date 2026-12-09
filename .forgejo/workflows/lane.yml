@@ -1,0 +1,209 @@
+name: Lane
+run-name: Lane ${{ inputs.task }} ${{ inputs.run_id }}
+# One build pass for this module, dispatched only by the integration lead. Cursor's CLI runs headless
+# without any forge credential. The packaging step checks the result for credentials and protected paths,
+# then pushes it to the lane branch and opens or updates its pull request; CI and the Claude Code check
+# then run on that exact revision.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        type: string
+      task:
+        required: true
+        type: string
+      branch:
+        required: true
+        type: string
+      base:
+        description: Commit the pass starts from (main for a first pass, the lane branch head for a fix pass)
+        required: true
+        type: string
+      prompt_z:
+        description: zlib-compressed, base64-encoded assignment
+        required: true
+        type: string
+      model:
+        required: false
+        type: string
+        default: auto
+jobs:
+  build:
+    name: Cursor pass
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: pg
+    env:
+      LANE_RUN: ${{ inputs.run_id }}
+      LANE_TASK: ${{ inputs.task }}
+      LANE_BRANCH: ${{ inputs.branch }}
+      LANE_BASE: ${{ inputs.base }}
+      LANE_MODEL: ${{ inputs.model }}
+      # A superuser URL: coretest creates and drops its own databases and roles.
+      TOGAVSU_TEST_DATABASE_URL: postgres://postgres:pg@postgres:5432/postgres?sslmode=disable
+    steps:
+      - name: Validate dispatch
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          rules = {"LANE_RUN": r"run-[0-9a-f]{8}", "LANE_TASK": r"[a-z0-9][a-z0-9-]{0,40}",
+                   "LANE_BRANCH": r"lane/[a-z0-9][a-z0-9-]{0,60}", "LANE_BASE": r"[0-9a-f]{40}",
+                   "LANE_MODEL": r"[A-Za-z0-9][A-Za-z0-9.-]{0,60}"}
+          bad = [k for k, rule in rules.items() if not re.fullmatch(rule, os.environ.get(k, ""))]
+          if bad or os.environ["GITHUB_ACTOR"] != "patrick":
+              sys.exit("Rejected dispatch: " + ", ".join(bad or ["actor"]))
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: reference
+          path: .lane-reference
+          persist-credentials: false
+      - name: Move the reference material out of the repository
+        run: |
+          mkdir -p "$RUNNER_TEMP/reference"
+          rm -rf .lane-reference/.git
+          cp -a .lane-reference/. "$RUNNER_TEMP/reference/"
+          rm -rf .lane-reference
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Install tools
+        env:
+          CURSOR_CLI_VERSION: 2026.11.13-eacade1
+          CURSOR_CLI_SHA256: c02e4321f20d691ee03af94d29948dc3a81c6c34e7328da7bb1afade4c75812f
+        run: |
+          apt-get update -qq && apt-get install -y -qq postgresql-client >/dev/null
+          until pg_isready -h postgres -p 5432 -U postgres; do sleep 1; done
+          curl -fsSL -o "$RUNNER_TEMP/cursor-cli.tar.gz" \
+            "https://downloads.cursor.com/lab/$CURSOR_CLI_VERSION/linux/x64/agent-cli-package.tar.gz"
+          echo "$CURSOR_CLI_SHA256  $RUNNER_TEMP/cursor-cli.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cursor-cli"
+          tar --strip-components=1 -xzf "$RUNNER_TEMP/cursor-cli.tar.gz" -C "$RUNNER_TEMP/cursor-cli"
+          rm "$RUNNER_TEMP/cursor-cli.tar.gz"
+          echo "$RUNNER_TEMP/cursor-cli" >> "$GITHUB_PATH"
+      - name: Prepare assignment
+        env:
+          PROMPT_Z: ${{ inputs.prompt_z }}
+        run: |
+          git switch --quiet -c lane
+          git config user.name "Togavsu lane agent"
+          git config user.email "lane-agent@forge.invalid"
+          mkdir -p "$RUNNER_TEMP/lane-out"
+          python3 - <<'PY'
+          import base64, os, pathlib, zlib
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          out = temp / "lane-out"
+          assignment = zlib.decompress(base64.b64decode(os.environ["PROMPT_Z"])).decode()
+          preamble = f"""You are the Togavsu module implementation worker for assignment {os.environ['LANE_TASK']}.
+          You run headless in an isolated CI container on local branch `lane`, checked out at
+          {os.environ['LANE_BASE']} of {os.environ['GITHUB_REPOSITORY']} on the firm's private Forgejo. Go, Node and
+          Python are available. There is no Docker in this container: Postgres 17 runs beside it, and
+          TOGAVSU_TEST_DATABASE_URL is a superuser URL to it; use it with synthetic data only. CI builds the
+          Dockerfile separately, so skip the local docker build and say so in the PR body.
+          Read AGENTS.md first and follow it. Read-only reference material for this module (the approved PRD and
+          the source of the working system this module is rebuilt from) is in {temp / 'reference'}; read it,
+          never copy it into this repository, and never commit anything under docs/reference/. You have no forge
+          credential: you cannot push, open or edit pull requests, and must not try. Commit all finished work to
+          the current local branch, early and often, with clear messages and explicit paths. The integration
+          lead publishes your commits to {os.environ['LANE_BRANCH']} and opens or updates its pull request.
+          Before you finish, write the PR title (one line) to {out}/pr-title.txt and the complete current PR body
+          to {out}/pr-body.md: the tested commit, every test command and its result, each acceptance criterion of
+          your assignment with passed or pending and why, and any gap filed in your PR body under "Contributor
+          gaps". Never write credentials, tokens or environment values into files, commits or the PR body. The service contracts in docs/contracts/ are binding:
+          build every contract your module provides or consumes exactly as written there. A
+          commit that changes anything under .forgejo/, .github/, docs/contracts/, AGENTS.md, docs/SPEC.md or
+          docforge/SOURCE.sha256 makes the whole result rejected; propose such a change in the PR body under
+          "Proposed change" instead.
+
+          """
+          (out / "prompt.md").write_text(preamble + assignment)
+          PY
+      - name: Run assignment
+        id: worker
+        continue-on-error: true
+        # Below the forge's own six-hour task limit, so the packaging step always keeps committed work.
+        timeout-minutes: 330
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: |
+          cursor-agent -p --force --trust --model "$LANE_MODEL" --output-format json \
+            < "$RUNNER_TEMP/lane-out/prompt.md" > "$RUNNER_TEMP/lane-result.json"
+      - name: Check and publish the pass
+        if: always()
+        env:
+          WORKER_OUTCOME: ${{ steps.worker.outcome }}
+          SECRET_CURSOR: ${{ secrets.CURSOR_API_KEY }}
+          LANE_TOKEN: ${{ secrets.TOGAVSU_LANE_TOKEN }}
+        run: |
+          python3 -I - <<'PY'
+          import base64, json, os, pathlib, re, subprocess, sys, urllib.request
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          out = temp / "lane-out"
+          def git(*args):
+              return subprocess.run(["git"] + list(args), check=True, capture_output=True).stdout.decode("utf-8", "replace").strip()
+          base, head = os.environ["LANE_BASE"], git("rev-parse", "refs/heads/lane")
+          if git("merge-base", base, head) != base:
+              sys.exit("Lane head does not descend from its base")
+          read = lambda name: (out / name).read_text(errors="replace") if (out / name).exists() else ""
+          title, body = read("pr-title.txt").strip()[:200], read("pr-body.md")[:60000]
+          summary = ""
+          try:
+              summary = str(json.loads((temp / "lane-result.json").read_text()).get("result", ""))[:4000]
+          except (OSError, ValueError):
+              pass
+          print("Worker outcome:", os.environ["WORKER_OUTCOME"], "| uncommitted changes:", bool(git("status", "--porcelain")))
+          if head == base:
+              print("The pass made no commits; nothing to publish.")
+              sys.exit(0)
+          history = git("log", "-p", "-m", "--text", "--no-textconv", "--no-ext-diff", "--format=%H%n%B", base + ".." + head)
+          forms = set()
+          for value in (os.environ.get("SECRET_CURSOR", ""), os.environ.get("LANE_TOKEN", "")):
+              if value:
+                  forms.update({value, value[::-1], base64.b64encode(value.encode()).decode().rstrip("=")})
+                  forms.update(value[i:i + 16] for i in range(0, max(len(value) - 15, 1), 4))
+          shaped = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|crsr_[0-9a-f]{20,}|key_[0-9a-f]{40,}")
+          text = "\n".join([title, body, summary, history])
+          if any(len(f) >= 16 and f in text for f in forms) or shaped.search(text):
+              sys.exit("Lane output contains a credential or token-shaped text; result withheld. Build fake tokens at runtime.")
+          changed = git("diff", "--name-only", base, head).splitlines()
+          blocked = [p for p in changed if p.startswith((".forgejo/", ".github/", "docs/reference/", "docs/contracts/")) or p in ("AGENTS.md", "docs/SPEC.md", "docforge/SOURCE.sha256")]
+          if blocked:
+              sys.exit("Lane changed protected paths: " + ", ".join(blocked[:20]))
+          server = os.environ["GITHUB_SERVER_URL"].rstrip("/")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          branch = os.environ["LANE_BRANCH"]
+          auth = "Authorization: token " + os.environ["LANE_TOKEN"]
+          url = f"{server}/{repo}.git"
+          remote = subprocess.run(["git", "-c", "http.extraHeader=" + auth, "ls-remote", url, "refs/heads/" + branch],
+                                  check=True, capture_output=True, text=True).stdout.split()
+          if remote and remote[0] != base:
+              sys.exit("The lane branch moved since this pass started; not publishing over it")
+          subprocess.run(["git", "-c", "http.extraHeader=" + auth, "push", "--quiet", url, head + ":refs/heads/" + branch],
+                         check=True, capture_output=True)
+          def api(method, path, data=None):
+              req = urllib.request.Request(f"{server}/api/v1/repos/{repo}{path}", method=method,
+                                           data=None if data is None else json.dumps(data).encode(),
+                                           headers={"Authorization": "token " + os.environ["LANE_TOKEN"],
+                                                    "Content-Type": "application/json"})
+              with urllib.request.urlopen(req) as r:
+                  t = r.read().decode()
+                  return json.loads(t) if t.strip() else None
+          title = title or ("Build " + os.environ["LANE_TASK"])
+          body = body or "The pass wrote no PR body."
+          existing = [p for p in api("GET", "/pulls?state=open&limit=50") if p["head"]["ref"] == branch]
+          if existing:
+              api("PATCH", f"/pulls/{existing[0]['number']}", {"title": title, "body": body})
+          else:
+              api("POST", "/pulls", {"head": branch, "base": "main", "title": title, "body": body})
+          print("Published", head, "to", branch)
+          PY

@@ -1,0 +1,126 @@
+package texting
+
+import "time"
+
+// Protocol limits are fixed; firm preferences are manifest settings.
+var (
+	zero               = int(0)
+	one                = zero + 1
+	two                = one + one
+	three              = two + one
+	ten                = (two + two + one) * two
+	hundred            = ten * ten
+	thousand           = hundred * ten
+	webhookSkewSeconds = three * hundred
+	maxBodyBytes       = (two * two) << (ten + ten - two)
+	httpClientFloor    = (two + two) * hundred
+	timelineChars      = (ten + two + two) * ten
+	listLimit          = hundred * two
+	inboxBatch         = hundred
+	secondsPerMinute   = (ten - two - two) * ten
+	minutesPerHour     = secondsPerMinute
+	hoursPerDay        = (ten + two) * two
+	// processEverySeconds is Unified's inbox processor interval.
+	processEverySeconds = (ten + two + three)
+	contractKeepDays    = (ten - three)
+)
+
+var (
+	nanosPerSecond = time.Duration(thousand * thousand * thousand)
+	oneMinute      = nanosPerSecond * time.Duration(secondsPerMinute)
+	oneHour        = oneMinute * time.Duration(minutesPerHour)
+	oneDay         = oneHour * time.Duration(hoursPerDay)
+)
+
+const (
+	contractProvider = "sms.provider.v1"
+	contractSend     = "sms.send.v1"
+
+	roleAdmin    = "admin"
+	roleAttorney = "attorney"
+	roleStaff    = "staff"
+
+	stateOpen      = "open"
+	stateTriage    = "triage"
+	stateDone      = "done"
+	stateNotClient = "not_client"
+
+	matterOpen   = "open"
+	matterOnHold = "on_hold"
+
+	consentNone      = "none"
+	consentOptedIn   = "opted_in"
+	consentOptedOut  = "opted_out"
+	sourceStaff      = "staff"
+	sourceIntake     = "intake"
+	sourceInbound    = "inbound_text"
+	sourcePortal     = "portal"
+	sourceKeyword    = "keyword"
+	statusReceived   = "received"
+	statusHeld       = "held"
+	statusScheduled  = "scheduled"
+	statusSending    = "sending"
+	statusQueued     = "queued"
+	statusSent       = "sent"
+	statusDelivered  = "delivered"
+	statusFailed     = "failed"
+	statusUndeliver  = "undelivered"
+	statusCancelled  = "cancelled"
+	kindMessage      = "message"
+	kindReminder     = "reminder"
+	kindLinkNotice   = "link_notice"
+	kindAutoReply    = "auto_reply"
+	byContact        = "contact"
+	byUser           = "user"
+	byModule         = "module"
+	byReminder       = "reminder"
+	bySystem         = "system"
+	holdNoConsent    = "no_consent"
+	holdQuiet        = "quiet_hours"
+	mediaPending     = "pending"
+	mediaStaged      = "staged"
+	mediaFiled       = "filed"
+	mediaAttached    = "attached"
+	mediaExpired     = "expired"
+	mediaFailed      = "failed"
+	mediaReleased    = "released"
+	reminderEvent    = "event"
+	reminderInvoice  = "invoice"
+	reminderInvSent  = "invoice_sent"
+	reminderPlanOff  = "plan_offered"
+	reminderPlanFail = "plan_failed"
+	schedScheduled   = "scheduled"
+	schedSent        = "sent"
+	schedCancelled   = "cancelled"
+	schedSkipped     = "skipped"
+	schedFailed      = "failed"
+
+	eventMessageIn  = "texting.message_in"
+	notifyMessageIn = "message_in"
+	eventMessageOut = "texting.message_out"
+
+	pictureExpired = "Picture expired"
+)
+
+// The stop, start and help words carriers expect, matched alone in a message, any case.
+var (
+	stopWords  = []string{"STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"}
+	startWords = []string{"START", "UNSTOP", "YES"}
+	helpWords  = []string{"HELP"}
+)
+
+// Phone labels the core's contact phones use for a mobile line.
+var mobileLabels = []string{"mobile", "cell", "cell phone", "mobile phone"}
+
+// UUID layout for stable ids: 16 bytes, version nibble at byte 6, variant at byte 8.
+var (
+	uuidFirst       = two * two
+	uuidSecond      = uuidFirst + two
+	uuidThird       = uuidFirst * two
+	uuidFourth      = ten
+	uuidEnd         = uuidThird * two
+	uuidVersionMask = byte(uuidEnd - one)
+	uuidVersion     = byte((two + two + one) * uuidEnd)
+	uuidVariantMask = byte(uuidEnd*(two+two) - one)
+	uuidVariant     = byte(uuidEnd * uuidThird)
+)

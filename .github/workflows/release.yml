@@ -1,0 +1,44 @@
+# Pinned to Togavsu core commit 631351861d2d2476a813e1472d38b8949789c0d4 (main, Dec 8 2026).
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Publish an image or attach a signature made off GitHub"
+        type: choice
+        options:
+          - publish
+          - attach-signature
+        default: publish
+      tag:
+        description: "v<manifest version> or v<manifest version>-rc.N"
+        type: string
+        required: true
+      digest:
+        description: "attach-signature: sha256 digest from digests.json"
+        type: string
+      signature:
+        description: "attach-signature: base64 signature"
+        type: string
+      payload:
+        description: "attach-signature: base64 simple-signing payload"
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    uses: CharitonMedia/togavsu/.github/workflows/module-release.yml@631351861d2d2476a813e1472d38b8949789c0d4
+    with:
+      operation: ${{ github.event_name == 'push' && 'publish' || inputs.operation }}
+      tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      digest: ${{ inputs.digest || '' }}
+      signature: ${{ inputs.signature || '' }}
+      payload: ${{ inputs.payload || '' }}
+      core_ref: 631351861d2d2476a813e1472d38b8949789c0d4
