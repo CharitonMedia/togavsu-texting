@@ -25,7 +25,7 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/widget/unread", Summary: "Unread texts widget", h: s.widgetPage},
 		{Method: "GET", Path: "/admin", Summary: "Texting admin page", Admin: true, h: s.adminPage},
 
-		{Method: "GET", Path: "/api/conversations", Summary: "List conversations (filter=all|mine|shared|triage|done)", h: s.apiConversations},
+		{Method: "GET", Path: "/api/conversations", Summary: "List conversations (filter=all|mine|shared|triage|done), 200 at a time; pass next as cursor for the next page", h: s.apiConversations},
 		{Method: "GET", Path: "/api/conversations/{id}", Summary: "Read a conversation with its messages, consent and triage candidates", h: s.apiConversation},
 		{Method: "POST", Path: "/api/conversations/{id}/send", Summary: "Send a text on a conversation (body, file_ids, snippet_id, confirm_quiet, send_key)", h: s.apiSend},
 		{Method: "POST", Path: "/api/conversations/{id}/link", Summary: "Link a conversation to a contact and matter", h: s.apiLink},

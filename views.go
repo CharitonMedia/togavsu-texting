@@ -3,6 +3,7 @@ package texting
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -236,42 +237,123 @@ func (a *access) visible(ctx context.Context, c convRow) (convView, bool, error)
 	return v, true, nil
 }
 
-// conversations lists the conversations the viewer may see, newest first.
+// conversations lists every conversation the viewer may see, newest first.
 func (s *Server) conversations(ctx context.Context, v viewer, where string, args ...any) ([]convView, error) {
-	q := convSelect
-	if where != "" {
-		q += " WHERE " + where
-	}
-	q += ` ORDER BY c.last_message_at DESC NULLS LAST, c.id DESC LIMIT ` + itoa(listLimit)
-	rows, err := s.c.DB.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	list := []convRow{}
-	for rows.Next() {
-		c, err := scanConv(rows)
+	all := []convView{}
+	cursor := ""
+	for {
+		page, next, err := s.conversationsPage(ctx, v, cursor, where, args...)
 		if err != nil {
-			rows.Close()
 			return nil, err
 		}
-		list = append(list, c)
+		all = append(all, page...)
+		if next == "" {
+			return all, nil
+		}
+		cursor = next
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+}
+
+// conversationsPage lists one page of the conversations the viewer may see, newest first,
+// after cursor ("" for the first page). The core decides who sees what, so rows are read
+// in batches past the ones the viewer can't see until the page is full. next is "" on the
+// last page.
+func (s *Server) conversationsPage(ctx context.Context, v viewer, cursor, where string, args ...any) ([]convView, string, error) {
+	after, err := parseCursor(cursor)
+	if err != nil {
+		return nil, "", err
 	}
 	a := s.access(v.Token)
 	out := []convView{}
-	for _, c := range list {
-		cv, ok, err := a.visible(ctx, c)
-		if err != nil {
-			return nil, err
+	for {
+		q, qargs := convSelect, append([]any{}, args...)
+		conds := []string{}
+		if where != "" {
+			conds = append(conds, "("+where+")")
 		}
-		if ok {
+		if after != nil {
+			n := len(qargs)
+			if after.at.Valid {
+				conds = append(conds, `(c.last_message_at < $`+itoa(n+one)+` OR (c.last_message_at = $`+itoa(n+one)+` AND c.id < $`+itoa(n+two)+`) OR c.last_message_at IS NULL)`)
+				qargs = append(qargs, after.at.Time, after.id)
+			} else {
+				conds = append(conds, `(c.last_message_at IS NULL AND c.id < $`+itoa(n+one)+`)`)
+				qargs = append(qargs, after.id)
+			}
+		}
+		if len(conds) > zero {
+			q += " WHERE " + strings.Join(conds, " AND ")
+		}
+		q += ` ORDER BY c.last_message_at DESC NULLS LAST, c.id DESC LIMIT ` + itoa(listLimit)
+		rows, err := s.c.DB.QueryContext(ctx, q, qargs...)
+		if err != nil {
+			return nil, "", err
+		}
+		list := []convRow{}
+		for rows.Next() {
+			c, err := scanConv(rows)
+			if err != nil {
+				rows.Close()
+				return nil, "", err
+			}
+			list = append(list, c)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, "", err
+		}
+		for _, c := range list {
+			after = &convCursor{at: c.LastAt, id: c.ID}
+			cv, ok, err := a.visible(ctx, c)
+			if err != nil {
+				return nil, "", err
+			}
+			if !ok {
+				continue
+			}
 			out = append(out, cv)
+			if len(out) == listLimit {
+				return out, after.String(), nil
+			}
+		}
+		if len(list) < listLimit {
+			return out, "", nil
 		}
 	}
-	return out, nil
+}
+
+// convCursor is the last conversation a page read, in list order.
+type convCursor struct {
+	at sql.NullTime
+	id string
+}
+
+func (c *convCursor) String() string {
+	at := "-"
+	if c.at.Valid {
+		at = c.at.Time.UTC().Format(time.RFC3339Nano)
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(at + "|" + c.id))
+}
+
+func parseCursor(raw string) (*convCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	at, id, ok := strings.Cut(string(b), "|")
+	if err != nil || !ok || id == "" {
+		return nil, unprocessable("The cursor isn't one Texting gave out.")
+	}
+	c := &convCursor{id: id}
+	if at != "-" {
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return nil, unprocessable("The cursor isn't one Texting gave out.")
+		}
+		c.at = sql.NullTime{Time: t, Valid: true}
+	}
+	return c, nil
 }
 
 // filterWhere turns an inbox filter into SQL. mine is assigned to the viewer, or on a

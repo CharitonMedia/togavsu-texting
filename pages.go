@@ -38,9 +38,13 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		d.Filter = ""
 	}
 	where, args := filterWhere(d.Filter, v.UserID)
-	if d.Convs, err = s.conversations(ctx, v, where, args...); err != nil {
+	var next string
+	if d.Convs, next, err = s.conversationsPage(ctx, v, r.URL.Query().Get("cursor"), where, args...); err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if next != "" {
+		d.NextPage = "/?" + url.Values{"filter": {d.Filter}, "cursor": {next}}.Encode()
 	}
 	if d.Users, err = s.directory(ctx, v.Token); err != nil {
 		s.fail(w, r, err)

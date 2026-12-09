@@ -275,6 +275,7 @@ type pageData struct {
 	Filter       string
 	Matter       *matterBrief
 	Convs        []convView
+	NextPage     string
 	Conv         *convView
 	Messages     []messageView
 	Candidates   []candidate

@@ -343,3 +343,58 @@ func TestModTxt10PlanNoticeForUnreadableMatter(t *testing.T) {
 		t.Fatal("a notice went out after its portal link was refused")
 	}
 }
+
+// MOD-TXT-10 and MOD-TXT-11: walled conversations newer than everything else don't push
+// a staff user's own conversations off the list, and the list pages with a cursor.
+func TestModTxt10ListPagesPastWalledConversations(t *testing.T) {
+	k, w := setup(t)
+	k.Wall(w.Matter, k.Attorney)
+	number := k.str(`SELECT id FROM numbers WHERE provider=$1 ORDER BY created_at LIMIT 1`, providerA)
+	now := time.Now().UTC()
+	add := func(prefix string, n int, matter any, newest time.Time) {
+		for i := 0; i < n; i++ {
+			e := prefix + itoa(1000+i)
+			if _, err := k.mdb().Exec(`INSERT INTO conversations(id,created_at,updated_at,number_id,outside_e164,matter_id,state,last_message_at)
+				VALUES($1,$2,$2,$3,$4,$5,CASE WHEN $5::text IS NULL THEN 'triage' ELSE 'open' END,$6)`,
+				uuid(), now, number, e, matter, newest.Add(-time.Duration(i)*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add("+1555556", 205, w.Matter, now)
+	add("+1555557", 250, nil, now.Add(-time.Hour))
+	seen := map[string]bool{}
+	cursor := ""
+	pages := 0
+	for {
+		var out struct {
+			Data []convJSON `json:"data"`
+			Next string     `json:"next"`
+		}
+		k.decode(k.want(k.do(coretest.Staff, "GET", "/api/conversations?cursor="+cursor, nil), http.StatusOK), &out)
+		pages++
+		for _, c := range out.Data {
+			if c.MatterID == w.Matter {
+				t.Fatal("a walled conversation is listed")
+			}
+			if seen[c.ID] {
+				t.Fatalf("conversation %s listed twice", c.ID)
+			}
+			seen[c.ID] = true
+		}
+		if pages == 1 && len(out.Data) != 200 {
+			t.Fatalf("first page has %d conversations, want 200", len(out.Data))
+		}
+		if out.Next == "" {
+			break
+		}
+		cursor = out.Next
+	}
+	if len(seen) != 250 || pages != 2 {
+		t.Fatalf("%d conversations on %d pages, want 250 on 2", len(seen), pages)
+	}
+	page := k.want(k.do(coretest.Staff, "GET", "/", nil), http.StatusOK)
+	if !strings.Contains(page.Body, "Older conversations") {
+		t.Fatal("the inbox page has no link to older conversations")
+	}
+}

@@ -12,12 +12,12 @@ import (
 
 func (s *Server) apiConversations(w http.ResponseWriter, r *http.Request, v viewer) {
 	where, args := filterWhere(r.URL.Query().Get("filter"), v.UserID)
-	list, err := s.conversations(r.Context(), v, where, args...)
+	list, next, err := s.conversationsPage(r.Context(), v, r.URL.Query().Get("cursor"), where, args...)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list, "next": ""})
+	writeJSON(w, http.StatusOK, map[string]any{"data": list, "next": next})
 }
 
 func (s *Server) apiConversation(w http.ResponseWriter, r *http.Request, v viewer) {

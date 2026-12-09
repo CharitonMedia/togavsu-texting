@@ -1,6 +1,7 @@
 {{define "inbox"}}{{template "head" .}}
 <nav class="filters"><a href="{{page "/"}}"{{if eq .Filter ""}} aria-current="page"{{end}}>Open</a> <a href="{{page "/?filter=mine"}}"{{if eq .Filter "mine"}} aria-current="page"{{end}}>Mine</a> <a href="{{page "/?filter=shared"}}"{{if eq .Filter "shared"}} aria-current="page"{{end}}>Shared</a> <a href="{{page "/?filter=triage"}}"{{if eq .Filter "triage"}} aria-current="page"{{end}}>Triage</a> <a href="{{page "/?filter=done"}}"{{if eq .Filter "done"}} aria-current="page"{{end}}>Done</a>{{if .Viewer.IsAdmin}} <a href="{{page "/admin"}}">Texting admin</a>{{end}}</nav>
 {{template "convlist" .}}
+{{if .NextPage}}<p><a href="{{page .NextPage}}">Older conversations</a></p>{{end}}
 {{if .Convs}}<h2>Assign or finish</h2>
 {{range .Convs}}<div class="row"><span>{{if .ContactName}}{{.ContactName}}{{else}}{{.Display}}{{end}}</span>
 <form method="post" action="{{prefix}}/api/conversations/{{.ID}}/assign">{{template "auth" $}}<label>Assign to <select name="user_id"><option value="">Nobody</option>{{$a := .AssignedID}}{{range $.Users}}<option value="{{.ID}}"{{if eq .ID $a}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button>Assign</button></form>
