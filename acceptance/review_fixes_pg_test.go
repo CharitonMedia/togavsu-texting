@@ -308,3 +308,38 @@ func TestModTxt10SendToNumberFiledElsewhere(t *testing.T) {
 		t.Fatalf("the answer doesn't say where the text went: %s", page.Body)
 	}
 }
+
+// MOD-TXT-10: a plan notice for a matter Texting can't read is recorded as skipped
+// instead of waiting forever, and so is a notice whose portal link the core refuses.
+func TestModTxt10PlanNoticeForUnreadableMatter(t *testing.T) {
+	k, w := setup(t)
+	k.future.enable()
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	walled := k.openMatter("Sample v. Placeholder (sealed)", w.County)
+	k.party(walled, w.Avery, "client")
+	k.Wall(walled, k.Attorney)
+	const walledPlan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b02"
+	const missingPlan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b03"
+	k.coreEvent("payments.plan_offered", "payment_plan", walledPlan, walled)
+	k.coreEvent("payments.plan_offered", "payment_plan", missingPlan, "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0bff")
+	k.tick()
+	for _, plan := range []string{walledPlan, missingPlan} {
+		if got := k.str(`SELECT state||':'||COALESCE(matter_id,'') FROM reminder_schedule WHERE record_id=$1`, plan); got != "skipped:" {
+			t.Fatalf("plan %s notice %s, want skipped with no matter", plan, got)
+		}
+	}
+	if k.pendingInbox() != 0 || len(k.fakes[providerA].Sends()) != 0 {
+		t.Fatal("a notice for an unreadable matter waits or went out")
+	}
+
+	const plan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b04"
+	k.future.failNext(http.MethodGet, "/api/v1/portal/links", 0, 1, http.StatusNotFound)
+	k.coreEvent("payments.plan_offered", "payment_plan", plan, w.Matter)
+	k.tick()
+	if got := k.str(`SELECT state FROM reminder_schedule WHERE record_id=$1`, plan); got != "skipped" {
+		t.Fatalf("notice with a refused portal link %s, want skipped", got)
+	}
+	if len(k.fakes[providerA].Sends()) != 0 {
+		t.Fatal("a notice went out after its portal link was refused")
+	}
+}

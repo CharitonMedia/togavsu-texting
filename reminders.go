@@ -264,6 +264,17 @@ func (s *Server) onPlanNotice(ctx context.Context, kind, rec string, payload jso
 	if p.PlanID == "" || p.MatterID == "" {
 		return unprocessable("a plan notice needs plan_id and matter_id")
 	}
+	// The matter comes from the event, so Texting checks the core will show it before
+	// filing a notice on it. One it can't read is recorded as skipped, with no matter.
+	if _, err := s.getMatter(ctx, "", p.MatterID); err != nil {
+		if !isRefused(err) {
+			return err
+		}
+		_, err = s.c.DB.ExecContext(ctx, `INSERT INTO reminder_schedule(id,created_at,updated_at,kind,record_id,offset_key,due_at,state,detail)
+			VALUES($1,$2,$2,$3,$4,'notice',$2,'skipped',$5) ON CONFLICT (kind,record_id,offset_key) DO NOTHING`,
+			ids.New(), s.now(), kind, p.PlanID, "Texting can't read the plan's matter, so no text was sent.")
+		return err
+	}
 	return s.schedule(ctx, kind, p.PlanID, "notice", p.MatterID, time.Time{})
 }
 
@@ -398,8 +409,12 @@ func (s *Server) fireReminder(ctx context.Context, r reminderRow) (string, strin
 	default:
 		return schedFailed, "Unknown reminder kind.", "", nil
 	}
+	// A refusal from the core is final for this reminder; it would refuse every retry.
 	contact, to, err := s.recipient(ctx, r.Matter)
 	if err != nil {
+		if isRefused(err) {
+			return schedSkipped, "Texting can't read the matter's client, so no text was sent.", "", nil
+		}
 		return "", "", "", err
 	}
 	if to == "" {
@@ -408,6 +423,9 @@ func (s *Server) fireReminder(ctx context.Context, r reminderRow) (string, strin
 	if linkKind != "" {
 		link, err := s.portalLink(ctx, "", linkKind, linkID)
 		if err != nil {
+			if isRefused(err) {
+				return schedSkipped, "Togavsu didn't give a client portal link for this record, so no text was sent.", "", nil
+			}
 			return "", "", "", err
 		}
 		body = strings.ReplaceAll(body, "{link}", link)
