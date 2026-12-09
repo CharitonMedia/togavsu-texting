@@ -1,0 +1,198 @@
+package acceptance
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CharitonMedia/togavsu/pkg/modulekit/coretest"
+)
+
+// Regression tests for the review findings on the Texting module. Each names the PRD
+// acceptance criterion it guards.
+
+const (
+	settingsPath = "/api/v1/modules/texting/settings"
+	firmPath     = "/api/v1/firm-profile"
+)
+
+func (k *kit) pendingInbox() int {
+	k.t.Helper()
+	return k.count(`SELECT COUNT(*) FROM inbox WHERE state='pending'`)
+}
+
+func stopReplies(f *fakeProvider) int {
+	n := 0
+	for _, s := range f.Sends() {
+		if strings.Contains(s.Body, "won't get more texts") || strings.Contains(strings.ToLower(s.Body), "start") {
+			n++
+		}
+	}
+	return n
+}
+
+// MOD-TXT-04: when the settings read fails the first time, the retried delivery still
+// opts the number out and sends stop_reply once. MOD-TXT-03: the same retry still counts
+// a first text as consent under inbound_counts_as_consent.
+func TestModTxt04StopAppliedOnRetry(t *testing.T) {
+	k, _ := setup(t)
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	k.future.failNext(http.MethodGet, settingsPath, 0, 1, http.StatusServiceUnavailable)
+	k.received(providerA, "a-in-retry-stop", averyNumber, "STOP")
+	if k.pendingInbox() != 1 {
+		t.Fatal("the failed delivery isn't waiting for a retry")
+	}
+	k.tick()
+	k.tick()
+	if got := k.str(`SELECT state FROM consent WHERE e164=$1`, averyNumber); got != "opted_out" {
+		t.Fatalf("consent after the retry %s, want opted_out", got)
+	}
+	if n := stopReplies(k.fakes[providerA]); n != 1 || len(k.fakes[providerA].Sends()) != 1 {
+		t.Fatalf("stop replies %d, sends %+v", n, k.fakes[providerA].Sends())
+	}
+	if k.pendingInbox() != 0 || k.count(`SELECT COUNT(*) FROM messages WHERE direction='in'`) != 1 {
+		t.Fatal("the retry didn't finish, or filed the text twice")
+	}
+
+	// MOD-TXT-03: Riley texts first while the settings read fails once.
+	k.future.failNext(http.MethodGet, settingsPath, 0, 1, http.StatusServiceUnavailable)
+	k.received(providerA, "a-in-retry-riley", rileyNumber, "Can I ask something?")
+	k.tick()
+	if got := k.str(`SELECT state||':'||source FROM consent WHERE e164=$1`, rileyNumber); got != "opted_in:inbound_text" {
+		t.Fatalf("consent after the retry %s", got)
+	}
+}
+
+// MOD-TXT-04: when the firm profile read fails while the stop reply is being written,
+// the consent change stands and the retry sends stop_reply exactly once.
+func TestModTxt04StopReplySentOnceAfterLaterFailure(t *testing.T) {
+	k, _ := setup(t)
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	// The first firm read is the month's recount; the second is the reply's firm name.
+	k.future.failNext(http.MethodGet, firmPath, 1, 1, http.StatusServiceUnavailable)
+	k.received(providerA, "a-in-retry-reply", averyNumber, "stop")
+	if got := k.str(`SELECT state FROM consent WHERE e164=$1`, averyNumber); got != "opted_out" {
+		t.Fatalf("consent %s, want opted_out", got)
+	}
+	if len(k.fakes[providerA].Sends()) != 0 || k.pendingInbox() != 1 {
+		t.Fatalf("before the retry: sends %+v, pending %d", k.fakes[providerA].Sends(), k.pendingInbox())
+	}
+	k.tick()
+	k.tick()
+	if n := stopReplies(k.fakes[providerA]); n != 1 || len(k.fakes[providerA].Sends()) != 1 {
+		t.Fatalf("stop replies %d, sends %+v", n, k.fakes[providerA].Sends())
+	}
+	if k.count(`SELECT COUNT(*) FROM messages WHERE kind='auto_reply'`) != 1 || k.count(`SELECT COUNT(*) FROM consent_history WHERE e164=$1 AND state='opted_out'`, averyNumber) != 1 {
+		t.Fatal("the retry wrote the reply or the opt-out twice")
+	}
+	if k.pendingInbox() != 0 {
+		t.Fatal("the delivery is still pending")
+	}
+}
+
+// MOD-TXT-01: when the contact lookup fails the first time, the retry still runs the
+// matcher and links the conversation to 2026-0001 with one timeline event.
+func TestModTxt01MatcherRunsOnRetry(t *testing.T) {
+	k, w := setup(t)
+	k.future.failNext(http.MethodGet, "/api/v1/contacts", 0, 1, http.StatusServiceUnavailable)
+	k.received(providerA, "a-in-retry-match", averyNumber, "Did the court set a date?")
+	k.tick()
+	conv := k.convFor(averyNumber)
+	if got := k.str(`SELECT COALESCE(matter_id,'') FROM conversations WHERE id=$1`, conv); got != w.Matter {
+		t.Fatalf("conversation matter %q, want %q", got, w.Matter)
+	}
+	if n := k.timeline(w.Matter, "texting.message_in"); n != 1 {
+		t.Fatalf("%d timeline events, want 1", n)
+	}
+	if k.pendingInbox() != 0 {
+		t.Fatal("the delivery is still pending")
+	}
+}
+
+// MOD-TXT-02 and MOD-TXT-10: a triage conversation whose contact has a matter the core
+// refused to show the matcher is listed only to people who can read that matter.
+func TestModTxt10TriageHidesRefusedMatter(t *testing.T) {
+	k, w := setup(t)
+	walled := k.openMatter("Sample v. Placeholder (sealed)", w.County)
+	k.party(walled, w.Avery, "client")
+	k.future.hideFromModule(walled)
+	k.received(providerA, "a-in-hidden", averyNumber, "About the other case")
+	conv := k.convFor(averyNumber)
+	if got := k.str(`SELECT state||':'||COALESCE(matter_id,'')||':'||array_to_string(hidden_matter_ids,',') FROM conversations WHERE id=$1`, conv); got != "triage::"+walled {
+		t.Fatalf("conversation %s, want triage with the refused matter kept", got)
+	}
+	k.Wall(walled, k.Attorney)
+	if hasConv(k.convs(coretest.Staff, "triage"), conv) || hasConv(k.convs(coretest.Staff, ""), conv) {
+		t.Fatal("staff outside the wall see the triage conversation")
+	}
+	if r := k.do(coretest.Staff, "GET", "/api/conversations/"+conv, nil); r.Code != http.StatusNotFound {
+		t.Fatalf("staff outside the wall open the conversation: %d", r.Code)
+	}
+	if !hasConv(k.convs(coretest.Attorney, "triage"), conv) {
+		t.Fatal("the attorney inside the wall can't see the triage conversation")
+	}
+}
+
+// MOD-TXT-08: a picture the provider can't send for a moment is fetched on the retry and
+// filed on the matter; a picture the provider doesn't have fails and doesn't hold the
+// delivery.
+func TestModTxt08PictureRetriedAfterProviderFailure(t *testing.T) {
+	k, w := setup(t)
+	f := k.fakes[providerA]
+	f.mu.Lock()
+	f.media["pic-flaky"] = []byte("\xff\xd8\xff synthetic picture bytes")
+	f.flaky["pic-flaky"] = 1
+	f.mu.Unlock()
+	k.received(providerA, "a-in-pic-flaky", averyNumber, "", "pic-flaky", "pic-missing")
+	if got := k.str(`SELECT state FROM media WHERE provider_media_ref='pic-flaky'`); got != "pending" || k.pendingInbox() != 1 {
+		t.Fatalf("after a provider failure the picture is %s and %d deliveries wait", got, k.pendingInbox())
+	}
+	k.tick()
+	fileID := k.str(`SELECT COALESCE(file_id,'') FROM media WHERE provider_media_ref='pic-flaky'`)
+	if fileID == "" || k.Count(`SELECT COUNT(*) FROM core.files WHERE id=$1 AND matter_id=$2`, fileID, w.Matter) != 1 {
+		t.Fatal("the picture wasn't filed on the retry")
+	}
+	if got := k.str(`SELECT state FROM media WHERE provider_media_ref='pic-missing'`); got != "failed" || k.pendingInbox() != 0 {
+		t.Fatalf("unknown picture %s, pending %d", got, k.pendingInbox())
+	}
+	if k.count(`SELECT COUNT(*) FROM messages WHERE direction='in'`) != 1 || k.timeline(w.Matter, "texting.message_in") != 1 {
+		t.Fatal("the retry filed the text or its timeline event twice")
+	}
+}
+
+// MOD-TXT-12: the month is the firm's calendar month, and costs in different currencies
+// are kept on separate rows, never added together.
+func TestModTxt12MonthInFirmTimeAndCurrencies(t *testing.T) {
+	k, w := setup(t)
+	k.settings(map[string]any{"require_consent": false})
+	loc, _ := time.LoadLocation("America/Chicago")
+	send := func(at time.Time, body, cost, currency string, n int) {
+		k.clock.Set(at)
+		k.want(k.do(coretest.Staff, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": body}), http.StatusOK)
+		k.push(providerA, "message.status", uuid(), map[string]any{"provider_message_id": providerA + "-out-" + itoa(n), "status": "delivered",
+			"error_code": nil, "error_text": nil, "cost": cost, "currency": currency})
+	}
+	// 7:00 PM on November 30 in Chicago is already December 1 in UTC.
+	send(time.Date(2026, 11, 30, 19, 0, 0, 0, loc), "One", "0.0079", "USD", 1)
+	send(time.Date(2026, 12, 1, 12, 0, 0, 0, loc), "Two", "0.0083", "USD", 2)
+	send(time.Date(2026, 12, 2, 12, 0, 0, 0, loc), "Three", "0.0100", "CAD", 3)
+	var usage struct {
+		Data []struct {
+			Month       string `json:"month"`
+			Provider    string `json:"provider"`
+			MessagesOut int    `json:"messages_out"`
+			Cost        string `json:"cost"`
+			Currency    string `json:"currency"`
+		} `json:"data"`
+	}
+	k.decode(k.want(k.do(coretest.Admin, "GET", "/api/usage", nil), http.StatusOK), &usage)
+	got := []string{}
+	for _, u := range usage.Data {
+		got = append(got, u.Month+" "+u.Provider+" "+itoa(u.MessagesOut)+" "+u.Cost+" "+u.Currency)
+	}
+	want := []string{"2026-12 " + providerA + " 1 0.01 CAD", "2026-12 " + providerA + " 1 0.0083 USD", "2026-11 " + providerA + " 1 0.0079 USD"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("usage %v, want %v", got, want)
+	}
+}

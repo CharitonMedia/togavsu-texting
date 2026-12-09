@@ -24,7 +24,10 @@ type receivedText struct {
 }
 
 // onReceived files one inbound text: number, conversation, message, keywords and consent,
-// unread count, pictures and the timeline event. A repeat delivery writes nothing.
+// unread count, pictures and the timeline event. The message, its consent change and the
+// keyword reply it owes are written in one transaction, and the follow-up work stays
+// pending on the message until it all succeeds, so a retried delivery finishes the work a
+// failure interrupted and a repeat of a finished one writes nothing.
 func (s *Server) onReceived(ctx context.Context, it inboxItem) error {
 	var in receivedText
 	if err := json.Unmarshal(it.Payload, &in); err != nil {
@@ -38,61 +41,150 @@ func (s *Server) onReceived(ctx context.Context, it inboxItem) error {
 	if in.ProviderMsgID == "" || in.ProviderNumberID == "" || !validE164(from) {
 		return unprocessable("message.received needs provider_message_id, provider_number_id and from_e164")
 	}
-	now := s.now()
+	// Settings decide the consent change, so they are read before anything is written.
+	values, _, err := s.settings(ctx)
+	if err != nil {
+		return err
+	}
 	numberID, err := s.ensureNumber(ctx, it.Sender, in.ProviderNumberID, to)
 	if err != nil {
 		return err
 	}
-	conv, created, err := s.ensureConversation(ctx, numberID, from)
+	conv, _, err := s.ensureConversation(ctx, numberID, from, true)
 	if err != nil {
 		return err
 	}
-	if created {
-		if err := s.matchConversation(ctx, conv); err != nil {
-			return err
+	msgID, err := s.fileInbound(ctx, conv, from, it.Sender, in, values)
+	if err != nil || msgID == "" {
+		return err
+	}
+	return s.finishInbound(ctx, conv, msgID, it.Sender)
+}
+
+// fileInbound writes the message, its pictures, the unread count, the consent change and
+// the keyword reply it owes, all or nothing. It returns the message id while follow-up
+// work is pending, and "" when a repeat delivery finds the work done.
+func (s *Server) fileInbound(ctx context.Context, conv, from, provider string, in receivedText, values map[string]string) (string, error) {
+	now := s.now()
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var msgID string
+	err = tx.QueryRowContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,provider_message_id,status,sent_by,received_at,timeline_state,inbound_work)
+		VALUES($1,$2,$2,$3,'in',$4,'message',$5,$6,'received','contact',$7,'pending','pending') ON CONFLICT (provider,provider_message_id) DO NOTHING RETURNING id`,
+		ids.New(), now, conv, in.Body, provider, in.ProviderMsgID, in.ReceivedAt).Scan(&msgID)
+	if errors.Is(err, sql.ErrNoRows) {
+		var work string
+		if err := tx.QueryRowContext(ctx, `SELECT id,inbound_work FROM messages WHERE provider=$1 AND provider_message_id=$2`, provider, in.ProviderMsgID).Scan(&msgID, &work); err != nil {
+			return "", err
 		}
+		if work != inboundPending {
+			return "", nil
+		}
+		return msgID, tx.Commit()
 	}
-	msgID := ids.New()
-	res, err := s.c.DB.ExecContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,provider_message_id,status,sent_by,received_at,timeline_state)
-		VALUES($1,$2,$2,$3,'in',$4,'message',$5,$6,'received','contact',$7,'pending') ON CONFLICT (provider,provider_message_id) DO NOTHING`,
-		msgID, now, conv, in.Body, it.Sender, in.ProviderMsgID, in.ReceivedAt)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if n, _ := res.RowsAffected(); n == int64(zero) {
-		return nil
-	}
-	if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET unread_count=unread_count+1,last_message_at=$2,updated_at=$2,
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET unread_count=unread_count+1,last_message_at=$2,updated_at=$2,
 		state=CASE WHEN state='done' THEN CASE WHEN matter_id IS NULL THEN 'triage' ELSE 'open' END ELSE state END WHERE id=$1`, conv, now); err != nil {
-		return err
+		return "", err
 	}
 	for _, ref := range in.MediaRefs {
 		if strings.TrimSpace(ref) == "" {
 			continue
 		}
-		if _, err := s.c.DB.ExecContext(ctx, `INSERT INTO media(id,created_at,updated_at,message_id,direction,provider_media_ref,state) VALUES($1,$2,$2,$3,'in',$4,'pending')`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO media(id,created_at,updated_at,message_id,direction,provider_media_ref,state) VALUES($1,$2,$2,$3,'in',$4,'pending')`,
 			ids.New(), now, msgID, ref); err != nil {
+			return "", err
+		}
+	}
+	owed, err := s.applyKeyword(ctx, tx, from, in.Body, values)
+	if err != nil {
+		return "", err
+	}
+	if owed != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET reply_owed=$2 WHERE id=$1`, msgID, owed); err != nil {
+			return "", err
+		}
+	}
+	return msgID, tx.Commit()
+}
+
+// applyKeyword records the consent change a carrier keyword or a first text makes and
+// returns the reply it owes: stop, start, help or "".
+func (s *Server) applyKeyword(ctx context.Context, q dbExec, from, body string, values map[string]string) (string, error) {
+	word := keyword(body)
+	state, err := consentStateQ(ctx, q, from)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case contains(stopWords, word):
+		if state == consentOptedOut {
+			return "", nil
+		}
+		return replyStop, s.setConsentQ(ctx, q, from, consentOptedOut, sourceKeyword, "", "", "Texted "+word)
+	case contains(startWords, word):
+		return replyStart, s.setConsentQ(ctx, q, from, consentOptedIn, sourceKeyword, "", "", "Texted "+word)
+	case contains(helpWords, word):
+		return replyHelp, nil
+	}
+	if state == consentNone && on(values, "inbound_counts_as_consent") {
+		return "", s.setConsentQ(ctx, q, from, consentOptedIn, sourceInbound, "", "", "The client texted the firm first")
+	}
+	return "", nil
+}
+
+// finishInbound does the follow-up work of one inbound text. Each step is safe to repeat:
+// the month is recounted, the matcher runs only until it has finished once, the owed reply
+// is sent under a key tied to this message, only pending pictures are fetched, the
+// timeline event is written once and the notice carries a stable request id.
+func (s *Server) finishInbound(ctx context.Context, conv, msgID, provider string) error {
+	var created time.Time
+	var owed string
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT created_at,reply_owed FROM messages WHERE id=$1`, msgID).Scan(&created, &owed); err != nil {
+		return err
+	}
+	if err := s.recountUsage(ctx, created); err != nil {
+		return err
+	}
+	var matched bool
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT matcher_done FROM conversations WHERE id=$1`, conv).Scan(&matched); err != nil {
+		return err
+	}
+	if !matched {
+		if err := s.matchConversation(ctx, conv); err != nil {
 			return err
 		}
 	}
-	if err := s.recountUsage(ctx, now); err != nil {
-		return err
+	if owed != "" {
+		values, _, err := s.settings(ctx)
+		if err != nil {
+			return err
+		}
+		if err := s.autoReply(ctx, conv, values[owed+"_reply"], "auto:"+msgID); err != nil {
+			return err
+		}
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET reply_owed='' WHERE id=$1`, msgID); err != nil {
+			return err
+		}
 	}
-	if err := s.handleKeywords(ctx, conv, from, in.Body); err != nil {
+	if err := s.fetchMedia(ctx, msgID, provider); err != nil {
 		return err
-	}
-	if err := s.fetchMedia(ctx, msgID, it.Sender); err != nil {
-		s.c.Log.Printf("texting: pictures for message %s: %v", msgID, err)
 	}
 	s.writeTimeline(ctx, "", msgID)
-	s.notifyIn(ctx, conv)
-	return nil
+	s.notifyIn(ctx, conv, msgID)
+	_, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET inbound_work='done' WHERE id=$1`, msgID)
+	return err
 }
 
 // notifyIn tells the person who handles the conversation that a client texted: its
 // assignee, or the user whose number it came to. A shared, unassigned conversation shows
 // in the inbox and the widget instead. The core drops anyone outside a matter's wall.
-func (s *Server) notifyIn(ctx context.Context, conv string) {
+func (s *Server) notifyIn(ctx context.Context, conv, msgID string) {
 	c, err := s.loadConv(ctx, conv)
 	if err != nil {
 		s.c.Log.Printf("texting: notify %s: %v", conv, err)
@@ -110,7 +202,7 @@ func (s *Server) notifyIn(ctx context.Context, conv string) {
 	if c.MatterID != "" {
 		body["matter_id"] = c.MatterID
 	}
-	if err := s.call(withRequestID(ctx, "notify:"+conv+":"+s.now().Format(time.RFC3339Nano)), http.MethodPost, "/api/v1/notifications", "", body, nil); err != nil {
+	if err := s.call(withRequestID(ctx, "notify:"+msgID), http.MethodPost, "/api/v1/notifications", "", body, nil); err != nil {
 		s.c.Log.Printf("texting: notify %s: %v", conv, err)
 	}
 }
@@ -124,18 +216,22 @@ func (s *Server) ensureNumber(ctx context.Context, provider, providerNumberID, e
 	return id, err
 }
 
-func (s *Server) ensureConversation(ctx context.Context, numberID, outside string) (string, bool, error) {
+// ensureConversation finds or opens the conversation. A conversation an inbound text
+// opens waits for the matcher; one a send opens is linked by the send.
+func (s *Server) ensureConversation(ctx context.Context, numberID, outside string, inbound bool) (string, bool, error) {
 	newID := ids.New()
 	var id string
-	err := s.c.DB.QueryRowContext(ctx, `INSERT INTO conversations(id,created_at,updated_at,number_id,outside_e164,state)
-		VALUES($1,$2,$2,$3,$4,'triage') ON CONFLICT (number_id,outside_e164) DO UPDATE SET updated_at=conversations.updated_at RETURNING id`,
-		newID, s.now(), numberID, outside).Scan(&id)
+	err := s.c.DB.QueryRowContext(ctx, `INSERT INTO conversations(id,created_at,updated_at,number_id,outside_e164,state,matcher_done)
+		VALUES($1,$2,$2,$3,$4,'triage',$5) ON CONFLICT (number_id,outside_e164) DO UPDATE SET updated_at=conversations.updated_at RETURNING id`,
+		newID, s.now(), numberID, outside, !inbound).Scan(&id)
 	return id, id == newID, err
 }
 
 // matchConversation is the phone module's rule from Unified: when exactly one contact
 // holds the number and that contact has exactly one open or on-hold matter, the
-// conversation goes to that matter. Anything else goes to triage.
+// conversation goes to that matter. Anything else goes to triage. Matters the core
+// refused to show the matcher are kept on the conversation, so triage shows it only to
+// people who can read each of them. A link staff made in the meantime is kept.
 func (s *Server) matchConversation(ctx context.Context, conv string) error {
 	var outside string
 	if err := s.c.DB.QueryRowContext(ctx, `SELECT outside_e164 FROM conversations WHERE id=$1`, conv).Scan(&outside); err != nil {
@@ -146,18 +242,22 @@ func (s *Server) matchConversation(ctx context.Context, conv string) error {
 		return err
 	}
 	if len(contacts) != one {
-		return nil
+		_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET matcher_done=true WHERE id=$1`, conv)
+		return err
 	}
-	matters, incomplete, err := s.openMatters(ctx, "", contacts[zero])
+	matters, refused, err := s.openMatters(ctx, "", contacts[zero])
 	if err != nil {
 		return err
 	}
-	if len(matters) == one && !incomplete {
-		_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,matter_id=$3,state='open',linked_by='matcher',updated_at=$4 WHERE id=$1`,
-			conv, contacts[zero], matters[zero].ID, s.now())
-		return err
+	if len(matters) == one && len(refused) == zero {
+		_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,matter_id=$3,state='open',linked_by='matcher',matcher_done=true,updated_at=$4
+			WHERE id=$1 AND matter_id IS NULL AND linked_by='none'`, conv, contacts[zero], matters[zero].ID, s.now())
+		if err != nil {
+			return err
+		}
 	}
-	_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,updated_at=$3 WHERE id=$1`, conv, contacts[zero], s.now())
+	_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=COALESCE(contact_id,$2),hidden_matter_ids=string_to_array($3,','),matcher_done=true,updated_at=$4 WHERE id=$1`,
+		conv, contacts[zero], strings.Join(refused, ","), s.now())
 	return err
 }
 
@@ -172,42 +272,19 @@ func keyword(body string) string {
 	return ""
 }
 
-func (s *Server) handleKeywords(ctx context.Context, conv, from, body string) error {
-	values, _, err := s.settings(ctx)
-	if err != nil {
-		return err
-	}
-	word := keyword(body)
-	state, err := s.consentState(ctx, from)
-	if err != nil {
-		return err
-	}
-	switch {
-	case contains(stopWords, word):
-		if state == consentOptedOut {
-			return nil
-		}
-		if err := s.setConsent(ctx, from, consentOptedOut, sourceKeyword, "", "", "Texted "+word); err != nil {
-			return err
-		}
-		return s.autoReply(ctx, conv, values["stop_reply"])
-	case contains(startWords, word):
-		if err := s.setConsent(ctx, from, consentOptedIn, sourceKeyword, "", "", "Texted "+word); err != nil {
-			return err
-		}
-		return s.autoReply(ctx, conv, values["start_reply"])
-	case contains(helpWords, word):
-		return s.autoReply(ctx, conv, values["help_reply"])
-	}
-	if state == consentNone && on(values, "inbound_counts_as_consent") {
-		return s.setConsent(ctx, from, consentOptedIn, sourceInbound, "", "", "The client texted the firm first")
-	}
-	return nil
+// dbExec is a database handle or a transaction.
+type dbExec interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func (s *Server) consentState(ctx context.Context, e164 string) (string, error) {
+	return consentStateQ(ctx, s.c.DB, e164)
+}
+
+func consentStateQ(ctx context.Context, q dbExec, e164 string) (string, error) {
 	var state string
-	err := s.c.DB.QueryRowContext(ctx, `SELECT state FROM consent WHERE e164=$1`, e164).Scan(&state)
+	err := q.QueryRowContext(ctx, `SELECT state FROM consent WHERE e164=$1`, e164).Scan(&state)
 	if err == sql.ErrNoRows {
 		return consentNone, nil
 	}
@@ -215,6 +292,10 @@ func (s *Server) consentState(ctx context.Context, e164 string) (string, error) 
 }
 
 func (s *Server) setConsent(ctx context.Context, e164, state, source, userID, module, how string) error {
+	return s.setConsentQ(ctx, s.c.DB, e164, state, source, userID, module, how)
+}
+
+func (s *Server) setConsentQ(ctx context.Context, q dbExec, e164, state, source, userID, module, how string) error {
 	now := s.now()
 	var uid, mod any
 	if userID != "" {
@@ -223,12 +304,12 @@ func (s *Server) setConsent(ctx context.Context, e164, state, source, userID, mo
 	if module != "" {
 		mod = module
 	}
-	if _, err := s.c.DB.ExecContext(ctx, `INSERT INTO consent(e164,state,source,recorded_by_user_id,recorded_by_module,how,at) VALUES($1,$2,$3,$4,$5,$6,$7)
+	if _, err := q.ExecContext(ctx, `INSERT INTO consent(e164,state,source,recorded_by_user_id,recorded_by_module,how,at) VALUES($1,$2,$3,$4,$5,$6,$7)
 		ON CONFLICT (e164) DO UPDATE SET state=EXCLUDED.state,source=EXCLUDED.source,recorded_by_user_id=EXCLUDED.recorded_by_user_id,
 		recorded_by_module=EXCLUDED.recorded_by_module,how=EXCLUDED.how,at=EXCLUDED.at`, e164, state, source, uid, mod, how, now); err != nil {
 		return err
 	}
-	_, err := s.c.DB.ExecContext(ctx, `INSERT INTO consent_history(id,e164,state,source,recorded_by_user_id,recorded_by_module,how,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+	_, err := q.ExecContext(ctx, `INSERT INTO consent_history(id,e164,state,source,recorded_by_user_id,recorded_by_module,how,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
 		ids.New(), e164, state, source, uid, mod, how, now)
 	return err
 }
@@ -271,19 +352,46 @@ func (s *Server) onStatus(ctx context.Context, it inboxItem) error {
 }
 
 // recountUsage recomputes the month's counts and cost from the messages themselves, so a
-// repeated or late status never counts twice.
-func (s *Server) recountUsage(ctx context.Context, at interface{ Format(string) string }) error {
-	_, err := s.c.DB.ExecContext(ctx, `
-		WITH m AS (
-		  SELECT date_trunc('month', created_at AT TIME ZONE 'UTC')::date AS month, provider,
-		    count(*) FILTER (WHERE direction='out' AND status IN ('queued','sent','delivered','failed','undelivered')) AS out_n,
-		    count(*) FILTER (WHERE direction='in') AS in_n,
-		    sum(cost) AS cost, COALESCE(max(currency),'') AS currency
-		  FROM messages WHERE date_trunc('month', created_at AT TIME ZONE 'UTC') = date_trunc('month', $1::timestamptz AT TIME ZONE 'UTC')
-		  GROUP BY 1,2)
+// repeated or late status never counts twice. The month is the firm's calendar month, and
+// each currency gets its own row, so costs in different currencies are never added
+// together. A text with no cost reported joins the month's only currency, or a row with
+// no currency when the month has none or several.
+func (s *Server) recountUsage(ctx context.Context, at time.Time) error {
+	_, loc, err := s.firm(ctx)
+	if err != nil {
+		return err
+	}
+	local := at.In(loc)
+	start := time.Date(local.Year(), local.Month(), one, zero, zero, zero, zero, loc)
+	end := start.AddDate(zero, one, zero)
+	month := start.Format(time.DateOnly)
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// One recount at a time, so two never race to rewrite the same month.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('texting.monthly_usage'))`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM monthly_usage WHERE month=$1::date`, month); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		WITH b AS (
+		  SELECT provider, direction, status, cost, NULLIF(currency,'') AS currency
+		  FROM messages WHERE created_at >= $2 AND created_at < $3),
+		sole AS (
+		  SELECT provider, CASE WHEN count(DISTINCT currency) = 1 THEN max(currency) END AS currency FROM b GROUP BY provider),
+		m AS (
+		  SELECT b.provider, COALESCE(b.currency, sole.currency, '') AS currency,
+		    count(*) FILTER (WHERE b.direction='out' AND b.status IN ('queued','sent','delivered','failed','undelivered')) AS out_n,
+		    count(*) FILTER (WHERE b.direction='in') AS in_n,
+		    sum(b.cost) AS cost
+		  FROM b JOIN sole ON sole.provider=b.provider GROUP BY 1,2)
 		INSERT INTO monthly_usage(month,provider,messages_out,messages_in,cost,currency,updated_at)
-		SELECT month,provider,out_n,in_n,cost,currency,now() FROM m
-		ON CONFLICT (month,provider) DO UPDATE SET messages_out=EXCLUDED.messages_out,messages_in=EXCLUDED.messages_in,
-		  cost=EXCLUDED.cost,currency=EXCLUDED.currency,updated_at=EXCLUDED.updated_at`, at.Format("2006-01-02T15:04:05Z07:00"))
-	return err
+		SELECT $1::date,provider,out_n,in_n,cost,currency,now() FROM m`, month, start, end); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

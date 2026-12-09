@@ -173,13 +173,23 @@ func (s *Server) directory(ctx context.Context, tok string) ([]userView, error) 
 }
 
 // visible fills names and reports whether the viewer may see the conversation: a linked
-// matter or contact must be readable with the viewer's own context.
+// matter or contact must be readable with the viewer's own context. An unlinked
+// conversation whose contact has matters the core refused to show the matcher is shown
+// only to a viewer who can read each of them.
 func (a *access) visible(ctx context.Context, c convRow) (convView, bool, error) {
 	v := convView{ID: c.ID, Outside: c.Outside, Display: displayPhone(c.Outside), ContactID: c.ContactID, MatterID: c.MatterID,
 		State: c.State, LinkedBy: c.LinkedBy, AssignedID: c.Assigned, Unread: c.Unread, NumberE164: c.NumberE164,
 		NumberLabel: c.NumberLabel, Shared: c.Shared, NumberUserID: c.NumberUser, Provider: c.Provider}
 	if c.LastAt.Valid {
 		v.LastAt = c.LastAt.Time
+	}
+	if c.MatterID == "" {
+		for _, id := range c.HiddenMatters {
+			m, err := a.matter(ctx, id)
+			if err != nil || m == nil {
+				return v, false, err
+			}
+		}
 	}
 	if c.MatterID != "" {
 		m, err := a.matter(ctx, c.MatterID)
@@ -537,7 +547,7 @@ type usageView struct {
 }
 
 func (s *Server) usage(ctx context.Context) ([]usageView, error) {
-	rows, err := s.c.DB.QueryContext(ctx, `SELECT to_char(month,'YYYY-MM'),provider,messages_out,messages_in,COALESCE(cost::text,''),currency FROM monthly_usage ORDER BY month DESC,provider`)
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT to_char(month,'YYYY-MM'),provider,messages_out,messages_in,COALESCE(cost::text,''),currency FROM monthly_usage ORDER BY month DESC,provider,currency`)
 	if err != nil {
 		return nil, err
 	}

@@ -11,7 +11,8 @@ import (
 )
 
 // fetchMedia gets each inbound picture through the provider's media operation, then files
-// it on the conversation's matter or stages it until the conversation is linked.
+// it on the conversation's matter or stages it until the conversation is linked. A
+// temporary failure returns an error with the picture still pending.
 func (s *Server) fetchMedia(ctx context.Context, msgID, provider string) error {
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT id,provider_media_ref FROM media WHERE message_id=$1 AND direction='in' AND state='pending' ORDER BY created_at,id`, msgID)
 	if err != nil {
@@ -38,9 +39,16 @@ func (s *Server) fetchMedia(ctx context.Context, msgID, provider string) error {
 			Bytes       string `json:"bytes_base64"`
 		}
 		if err := s.providerCall(ctx, provider, "media", "", map[string]any{"media_ref": r.ref}, &out); err != nil {
-			detail := "The provider couldn't send this picture."
+			// The provider answering that the picture is gone, too large or unknown is
+			// final. Anything else (the provider or the core not answering, or asking
+			// Texting to slow down) leaves the picture pending, and the error keeps the
+			// delivery pending for a retry.
 			var ae *apiError
-			if errors.As(err, &ae) && (ae.Code == "expired" || ae.Code == "too_large") {
+			if !errors.As(err, &ae) || ae.Status >= http.StatusInternalServerError || ae.Status == http.StatusTooManyRequests || ae.Code == "unavailable" {
+				return err
+			}
+			detail := "The provider couldn't send this picture."
+			if ae.Code == "expired" || ae.Code == "too_large" {
 				detail = ae.Message
 			}
 			if _, err := s.c.DB.ExecContext(ctx, `UPDATE media SET state='failed',detail=$2,updated_at=$3 WHERE id=$1`, r.id, detail, s.now()); err != nil {

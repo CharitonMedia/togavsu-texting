@@ -420,19 +420,19 @@ func (s *Server) contactsByPhone(ctx context.Context, tok, e164 string) ([]strin
 	return out, nil
 }
 
-// openMatters reads the contact's party rows, then keeps the open and on-hold matters. A
-// matter that disappears between the reads makes the list incomplete.
-func (s *Server) openMatters(ctx context.Context, tok, contactID string) ([]matterBrief, bool, error) {
+// openMatters reads the contact's party rows, then keeps the open and on-hold matters. It
+// also returns the matters the core refused to show, which make the list incomplete.
+func (s *Server) openMatters(ctx context.Context, tok, contactID string) ([]matterBrief, []string, error) {
 	ps, err := s.parties(ctx, tok, "contact_id="+url.QueryEscape(contactID))
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	out := []matterBrief{}
+	refused := []string{}
 	seen := map[string]bool{}
-	incomplete := false
 	for _, p := range ps {
 		if p.ContactID != contactID {
-			return nil, false, errors.New("the core ignored the contact filter on matter parties")
+			return nil, nil, errors.New("the core ignored the contact filter on matter parties")
 		}
 		if seen[p.MatterID] {
 			continue
@@ -441,16 +441,16 @@ func (s *Server) openMatters(ctx context.Context, tok, contactID string) ([]matt
 		m, err := s.getMatter(ctx, tok, p.MatterID)
 		if err != nil {
 			if isRefused(err) {
-				incomplete = true
+				refused = append(refused, p.MatterID)
 				continue
 			}
-			return nil, false, err
+			return nil, nil, err
 		}
 		if m.Status == matterOpen || m.Status == matterOnHold {
 			out = append(out, m)
 		}
 	}
-	return out, incomplete, nil
+	return out, refused, nil
 }
 
 // writeEvent appends a module event to a matter's timeline.

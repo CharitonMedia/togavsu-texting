@@ -19,16 +19,23 @@ type convRow struct {
 	Unread                                                                int
 	Provider, ProviderNumberID, NumberE164, NumberLabel, NumberUser       string
 	Shared                                                                bool
+	// HiddenMatters are the contact's matters the core refused to show the matcher.
+	HiddenMatters []string
 }
 
 const convSelect = `SELECT c.id,c.number_id,c.outside_e164,COALESCE(c.contact_id,''),COALESCE(c.matter_id,''),c.state,c.linked_by,COALESCE(c.assigned_user_id,''),
-	c.last_message_at,c.unread_count,n.provider,n.provider_number_id,n.e164,n.label,COALESCE(n.user_id,''),n.shared
+	c.last_message_at,c.unread_count,n.provider,n.provider_number_id,n.e164,n.label,COALESCE(n.user_id,''),n.shared,
+	array_to_string(c.hidden_matter_ids,',')
 	FROM conversations c JOIN numbers n ON n.id=c.number_id`
 
 func scanConv(sc interface{ Scan(...any) error }) (convRow, error) {
 	var c convRow
+	var hidden string
 	err := sc.Scan(&c.ID, &c.NumberID, &c.Outside, &c.ContactID, &c.MatterID, &c.State, &c.LinkedBy, &c.Assigned,
-		&c.LastAt, &c.Unread, &c.Provider, &c.ProviderNumberID, &c.NumberE164, &c.NumberLabel, &c.NumberUser, &c.Shared)
+		&c.LastAt, &c.Unread, &c.Provider, &c.ProviderNumberID, &c.NumberE164, &c.NumberLabel, &c.NumberUser, &c.Shared, &hidden)
+	if hidden != "" {
+		c.HiddenMatters = strings.Split(hidden, ",")
+	}
 	return c, err
 }
 
@@ -195,7 +202,7 @@ func (s *Server) conversationFor(ctx context.Context, values map[string]string, 
 	if number == "" {
 		return convRow{}, conflict("no_number", "Texting has no firm number to send from. An admin can refresh numbers on the Texting admin tab.")
 	}
-	id, _, err := s.ensureConversation(ctx, number, to)
+	id, _, err := s.ensureConversation(ctx, number, to, false)
 	if err != nil {
 		return convRow{}, err
 	}
@@ -350,7 +357,8 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 		return "", err
 	}
 	if err := s.recountUsage(ctx, s.now()); err != nil {
-		return "", err
+		// The provider has the text; the next recount picks it up.
+		s.c.Log.Printf("texting: usage after send %s: %v", msgID, err)
 	}
 	s.writeTimeline(ctx, tok, msgID)
 	return status, nil
@@ -384,8 +392,19 @@ func (s *Server) shareLink(ctx context.Context, tok, fileID string) (string, err
 }
 
 // autoReply answers a carrier keyword. It skips consent and quiet hours, which carriers
-// expect for these three replies.
-func (s *Server) autoReply(ctx context.Context, convID, tmpl string) error {
+// expect for these three replies. key ties the reply to the text it answers, so a retry
+// finishes a reply already written instead of writing a second one.
+func (s *Server) autoReply(ctx context.Context, convID, tmpl, key string) error {
+	var prior, status string
+	err := s.c.DB.QueryRowContext(ctx, `SELECT id,status FROM messages WHERE request_key=$1`, key).Scan(&prior, &status)
+	switch {
+	case err == nil && status == statusSending:
+		return swallowInput(s.deliver(ctx, prior, ""))
+	case err == nil:
+		return nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
 	values, _, err := s.settings(ctx)
 	if err != nil {
 		return err
@@ -401,11 +420,16 @@ func (s *Server) autoReply(ctx context.Context, convID, tmpl string) error {
 	if err != nil {
 		return err
 	}
-	id, err := s.insertOut(ctx, outText{Body: fill(tmpl, map[string]string{"firm_name": f.Name}), Kind: kindAutoReply, SentBy: bySystem}, conv, statusSending, "", nil)
+	id, err := s.insertOut(ctx, outText{Body: fill(tmpl, map[string]string{"firm_name": f.Name}), Kind: kindAutoReply, SentBy: bySystem, RequestKey: key}, conv, statusSending, "", nil)
 	if err != nil {
 		return err
 	}
-	_, err = s.deliver(ctx, id, "")
+	return swallowInput(s.deliver(ctx, id, ""))
+}
+
+// swallowInput drops a send failure already recorded on the message; anything else is
+// returned for a retry.
+func swallowInput(_ string, err error) error {
 	var ie *inputError
 	if errors.As(err, &ie) {
 		return nil

@@ -169,6 +169,7 @@ type fakeProvider struct {
 	sends  []sent
 	media  map[string][]byte
 	gone   map[string]bool
+	flaky  map[string]int // media refs that answer unavailable this many more times
 	next   int
 }
 
@@ -217,7 +218,7 @@ func (k *kit) installProvider(id string) *fakeProvider {
 	if id == providerB {
 		number = firmNumberB
 	}
-	f := &fakeProvider{id: id, number: number, media: map[string][]byte{}, gone: map[string]bool{}}
+	f := &fakeProvider{id: id, number: number, media: map[string][]byte{}, gone: map[string]bool{}, flaky: map[string]int{}}
 	k.Serve(id, func(m coretest.Module) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasPrefix(r.URL.Path, "/contracts/sms/") {
@@ -267,6 +268,11 @@ func (k *kit) installProvider(id string) *fakeProvider {
 				_ = json.Unmarshal(env.Input, &in)
 				if f.gone[in.Ref] {
 					contractReply(w, nil, "expired")
+					return
+				}
+				if f.flaky[in.Ref] > 0 {
+					f.flaky[in.Ref]--
+					contractReply(w, nil, "unavailable")
 					return
 				}
 				data, ok := f.media[in.Ref]

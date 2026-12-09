@@ -48,6 +48,12 @@ const (
 	matterOpen   = "open"
 	matterOnHold = "on_hold"
 
+	// An inbound text's follow-up work, and the keyword reply it owes.
+	inboundPending = "pending"
+	replyStop      = "stop"
+	replyStart     = "start"
+	replyHelp      = "help"
+
 	consentNone      = "none"
 	consentOptedIn   = "opted_in"
 	consentOptedOut  = "opted_out"

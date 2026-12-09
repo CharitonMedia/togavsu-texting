@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	texting "github.com/CharitonMedia/togavsu-texting"
 	"github.com/CharitonMedia/togavsu/pkg/modulekit"
 	"github.com/CharitonMedia/togavsu/pkg/modulekit/coretest"
 )
@@ -29,10 +30,24 @@ type futureCore struct {
 	on       bool
 	invoices map[string]map[string]any
 	shares   []string
+	// Fault injection for the review fixes: failures on chosen core paths, matters the
+	// core has deleted, and matters refused to the module's own principal. These apply
+	// whether or not the CORE-41/42/44 endpoints are on.
+	faults []*fault
+	gone   map[string]bool
+	hidden map[string]bool
+}
+
+// fault answers the next requests to one core path with an error. skip lets that many
+// matching requests through first.
+type fault struct {
+	method, path string
+	skip, left   int
+	status       int
 }
 
 func newFutureCore(t *testing.T, coreURL string) *futureCore {
-	f := &futureCore{invoices: map[string]map[string]any{}}
+	f := &futureCore{invoices: map[string]map[string]any{}, gone: map[string]bool{}, hidden: map[string]bool{}}
 	f.setCore(coreURL)
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
@@ -67,7 +82,67 @@ func (f *futureCore) shareLinks() []string {
 	return append([]string(nil), f.shares...)
 }
 
+// failNext makes the core answer status to n requests for method and path, after letting
+// skip of them through.
+func (f *futureCore) failNext(method, path string, skip, n, status int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{method: method, path: path, skip: skip, left: n, status: status})
+	f.mu.Unlock()
+}
+
+// goneMatter makes the core answer not found for the matter to everyone, the module's own
+// principal included, as it does for a matter it has deleted. The row stays in core.matters
+// because Texting's links hold it until the release.
+func (f *futureCore) goneMatter(id string) {
+	f.mu.Lock()
+	f.gone[id] = true
+	f.mu.Unlock()
+}
+
+// hideFromModule makes the core refuse the matter to Texting's own principal, as a wall
+// or a race would, while people still read it with their own context.
+func (f *futureCore) hideFromModule(id string) {
+	f.mu.Lock()
+	f.hidden[id] = true
+	f.mu.Unlock()
+}
+
+// injected answers a request from the fault table, or reports false to pass it on.
+func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ft := range f.faults {
+		if ft.left == 0 || ft.method != r.Method || ft.path != r.URL.Path {
+			continue
+		}
+		if ft.skip > 0 {
+			ft.skip--
+			continue
+		}
+		ft.left--
+		code := "unavailable"
+		if ft.status == http.StatusNotFound {
+			code = "not_found"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(ft.status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": "The test core refused this request."})
+		return true
+	}
+	id, isMatter := strings.CutPrefix(r.URL.Path, "/api/v1/matters/")
+	if isMatter && !strings.Contains(id, "/") && r.Method == http.MethodGet && (f.gone[id] || f.hidden[id] && r.Header.Get(texting.ContextHeader) == "") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "not_found", "message": "That isn't here."})
+		return true
+	}
+	return false
+}
+
 func (f *futureCore) serve(w http.ResponseWriter, r *http.Request) {
+	if f.injected(w, r) {
+		return
+	}
 	f.mu.Lock()
 	on, core := f.on, f.core
 	inv, isInvoice := f.invoices[strings.TrimPrefix(r.URL.Path, "/api/v1/invoices/")]
