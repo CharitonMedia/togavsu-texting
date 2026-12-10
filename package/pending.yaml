@@ -1,19 +1,7 @@
 pending:
-  - runtime: texting.attachment_share_links
-    core: CORE-44
-    reason: An attachment is sent as a CORE-44 share link from GET /api/v1/files/{id}/share-link, which the pinned core doesn't serve. Texts with no attachment send normally.
   - runtime: texting.invoice_reminders
-    core: [CORE-41, CORE-42]
-    reason: Invoice reminders need the invoice due date (invoices.due_soon) and the CORE-42 portal link. The pinned core has neither, so no invoice reminder is scheduled.
-  - runtime: texting.plan_notices
-    core: [CORE-41, CORE-42]
-    reason: Payment plan notices follow payments.plan_offered and payments.plan_occurrence_failed and carry a CORE-42 portal link; the pinned core emits neither event.
-  - runtime: texting.phone_lookup
-    core: CORE-43
-    reason: The matcher finds contacts by number through the contacts list filter; CORE-43's lookup-phone endpoint replaces it once the core serves it.
+    core: CORE-41
+    reason: Invoice reminders are scheduled from the invoice due date. The pinned core emits invoices.due_soon and gives the CORE-42 invoice link, but neither GET /api/v1/invoices/{id} nor the invoices.due_soon event carries the due date, so no invoice reminder is scheduled.
   - runtime: texting.upload_idempotency
     core: core Idempotency-Key on file uploads
     reason: The core doesn't yet replay POST /api/v1/files for a repeated Idempotency-Key, so after a lost upload answer Texting looks for its earlier copy by origin and sha256 before it files again.
-  - runtime: texting.signature_links
-    core: CORE-42
-    reason: sms.send.v1 with link_kind signature needs CORE-42's signature kind (the client portal signing page), which the pinned core doesn't serve yet. Until it does, such a send answers invalid_input and sends nothing.

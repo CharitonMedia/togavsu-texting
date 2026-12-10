@@ -17,12 +17,13 @@ import (
 	"github.com/CharitonMedia/togavsu/pkg/modulekit/coretest"
 )
 
-// futureCore stands in front of the real composed core and answers only the endpoints the
-// PRD adds in CORE-42 (portal links) and CORE-44 (file share links), plus an invoice due
-// date (CORE-41), which the pinned core doesn't serve yet. Every other request goes to the
-// real core unchanged. Each endpoint is off until a test turns it on, so the rest of the
-// suite runs against the pinned core alone. The shapes follow the PRD; they move to
-// coretest when the core merges those items.
+// futureCore stands in front of the real composed core. When a test turns it on, it
+// answers CORE-42 portal links and CORE-44 file share links with fixed addresses a test
+// can match, and an invoice with a due date (CORE-41), which the pinned core's invoice
+// read doesn't carry yet. Every other request goes to the real core unchanged. Each
+// endpoint is off until a test turns it on, so the rest of the suite, repin_pg_test.go
+// included, runs against the pinned core alone, which serves portal links (the signature
+// kind too) and share links itself.
 type futureCore struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -271,7 +272,7 @@ func writeOK(w http.ResponseWriter, v any) {
 }
 
 // coreEvent delivers a core event to Texting signed as the core, as the core's pump
-// does, for the CORE-41 events the pinned core doesn't emit yet.
+// does, for a test that needs an event about a record the fixture answers for.
 func (k *kit) coreEvent(action, recordType, recordID, matter string) {
 	k.t.Helper()
 	body, _ := json.Marshal(map[string]any{"id": uuid(), "action": action, "record_type": recordType, "record_id": recordID,

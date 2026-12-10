@@ -120,6 +120,9 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 			return contractErr("invalid_input", "body needs {link} where the portal address goes.", nil)
 		}
 	}
+	if msg := bodyAddressProblem(in.Body, hasKind && *in.LinkKind == "signature"); msg != "" {
+		return contractErr("invalid_input", msg, nil)
+	}
 	// The forwarded viewer context decides access; without one, the module's own
 	// service access applies, which never reaches a walled matter.
 	if tok != "" {
@@ -186,10 +189,13 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 			if isRefused(err) {
 				return contractErr("not_found", "The client portal has no address for that record.", nil)
 			}
-			// A core that doesn't serve this kind yet (an older core and signature) refuses
-			// it as a validation error; that won't clear up on a retry, so nothing is sent.
+			// The core won't give this link: a core that doesn't serve the kind refuses it as
+			// a validation error (400), and a core that serves it answers 409 when the record
+			// has no portal page right now, such as a signing link while the signing module
+			// (lawpay-docuseal) or the client portal is off, or the firm's web address isn't
+			// set. Neither clears up on a retry of this request, so nothing is sent.
 			var ae *apiError
-			if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Code == "validation" {
+			if errors.As(err, &ae) && (ae.Status == http.StatusBadRequest && ae.Code == "validation" || ae.Status == http.StatusConflict) {
 				return contractErr("invalid_input", "Togavsu doesn't give a client portal address for that link_kind or link_id, so nothing was sent.", nil)
 			}
 			return contractErr("unavailable", "Togavsu couldn't give the client portal address. Try again.", nil)
@@ -247,4 +253,19 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 		return contractErr("unavailable", "The text hasn't gone to the provider yet. Try again.", map[string]any{"message_id": res.MessageID})
 	}
 	return map[string]any{"ok": true, "result": map[string]any{"message_id": res.MessageID, "status": status}}
+}
+
+// bodyAddressProblem is why a sms.send.v1 body can't go, or "". Every text is kept on the
+// matter as a record, so a body may carry a web address only over https, and a signing
+// text carries no address of its own: its one link is the core's portal page, which goes
+// where body has {link} (sms.send.v1, Signing links).
+func bodyAddressProblem(body string, signature bool) string {
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "http://") {
+		return "body has an http:// address. A text may carry a web address only over https."
+	}
+	if signature && strings.Contains(lower, "https://") {
+		return "A signing text carries no address of its own. Put {link} where the signing page goes and Togavsu gives its address."
+	}
+	return ""
 }

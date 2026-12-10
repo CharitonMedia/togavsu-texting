@@ -89,12 +89,29 @@ signature, link_id is the signing request id. Texting asks the core for the clie
 address (CORE-42, GET /api/v1/portal/links with the caller's context) and puts it where
 body has {link}; it never builds an address. The signature address is the portal page that
 opens signing after the portal sign-in, so the text filed on the matter holds no address
-that signs without one. A core that doesn't serve the kind refuses it as a validation
-error, and the send answers invalid_input and sends nothing.
+that signs without one. When the core won't give the address (a core that doesn't serve the
+kind answers 400 validation; the pinned core answers 409 when the record has no portal page
+right now, such as a signing link while lawpay-docuseal is off), the send answers
+invalid_input and sends nothing. A body may carry a web address only over https: one with
+http:// is invalid_input. A signing text carries no address of its own, http or https; its
+one link is the core's page in place of {link}.
+
+The matcher finds the contacts holding an incoming number through the core's phone lookup
+(CORE-43, GET /api/v1/contacts/lookup-phone). A contact whose only matters are walled from
+Texting comes back with no matter, so the text waits in triage under that contact, seen
+only by people who can read the contact, rather than as an unknown number. Viewer reads
+(triage candidates, assign, consent on a bare number) still list contacts with the
+viewer's own access.
+
+Payment plan notices follow payments.plan_offered and payments.plan_occurrence_failed,
+which the core sends only to a module with payments:read; each carries the core's plan or
+payment method link. Invoice reminders are held in package/pending.yaml: the core sends
+invoices.due_soon but neither it nor GET /api/v1/invoices/{id} carries the due date.
 
 A scheduled or held text whose move to the firm's other number finds that conversation
 changed under it (deleted as spam at that moment) waits for the next pass. Recording
 consent counts only the held texts that went to a provider or now wait to go.
 
-go.mod pins core main at e7b34b32, which has the core's record files, so record filing
-builds and runs without a local go.work.
+go.mod pins core main at a8f3a3a2, which has the core's record files, the CORE-42
+signature link kind, CORE-43 phone lookup, CORE-44 share links and the payment plan
+events, so everything builds and runs without a local go.work.

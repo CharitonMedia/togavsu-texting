@@ -84,7 +84,7 @@ mod_texting: numbers (provider, provider_number_id, e164, label, shared or user_
 
 ### 8.13 Permissions, events and settings
 
-Scopes: contacts:read, contacts:write (new contact from triage), matters:read, files:read, files:write, files:share (CORE-44), calendar:read, invoices:read, events:read, events:write, notifications:write, settings:read, contracts:call, contracts:provide. Events written: texting.message_in, texting.message_out. Settings: every value named in this section, with the defaults given. Endpoints for agents cover listing and reading conversations, sending a message, linking a conversation, recording consent, and every admin action; an agent's send follows the same consent, opt-out and quiet-hour rules as a person's.
+Scopes: contacts:read, contacts:write (new contact from triage), matters:read, files:read, files:write, files:share (CORE-44), calendar:read, invoices:read, payments:read (payment plan events and plan links), events:read, events:write, notifications:write, settings:read, contracts:call, contracts:provide. Events written: texting.message_in, texting.message_out. Settings: every value named in this section, with the defaults given. Endpoints for agents cover listing and reading conversations, sending a message, linking a conversation, recording consent, and every admin action; an agent's send follows the same consent, opt-out and quiet-hour rules as a person's.
 
 ### 8.14 Acceptance
 
@@ -178,5 +178,5 @@ Texting stores carrier_record values as the provider passed them on and puts the
 
 ## Not working yet
 
-- **Record files need the record core.** Filing a text as a record file uses POST /api/v1/files with record true and modulekit.PublishFile's Record field, from core branch claude/togavsu-b3-file-records. The module builds against that branch through a local go.work; go.mod still pins the older core and moves once that branch is merged.
+- **Invoice reminders need the due date.** Reminders are set from the invoice's due date. The pinned core sends invoices.due_soon and gives the CORE-42 invoice link, but neither GET /api/v1/invoices/{id} nor the invoices.due_soon event carries the due date, so no invoice reminder is scheduled until one of them does.
 - **Core idempotency on uploads.** The core's file upload routes don't honour Idempotency-Key yet. Texting sends one on every try and also checks for an earlier copy by origin and sha256 before a retry, so a lost answer doesn't make a second file.

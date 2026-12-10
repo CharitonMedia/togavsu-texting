@@ -103,6 +103,11 @@ func parseDelivery(body []byte) (inboxItem, error) {
 		RecordType string          `json:"record_type"`
 		RecordID   string          `json:"record_id"`
 		MatterID   string          `json:"matter_id"`
+		// An invoices.* or payments.* core event (CORE-41) also names the invoice or
+		// payment plan it is about; a plan installment's event names the installment as
+		// its record and the plan here.
+		InvoiceID string `json:"invoice_id"`
+		PlanID    string `json:"plan_id"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
 		return inboxItem{}, errors.New("The delivery isn't JSON.")
@@ -118,9 +123,18 @@ func parseDelivery(body []byte) (inboxItem, error) {
 		it = inboxItem{EventID: env.ID, Contract: env.Contract, Action: strings.TrimPrefix(env.Action, env.Contract+"."), Payload: env.Payload}
 	default:
 		it = inboxItem{EventID: env.ID, Action: env.Action, RecordType: env.RecordType, RecordID: env.RecordID, Payload: env.Data}
-		if (len(env.Data) == zero || string(env.Data) == "null") && env.MatterID != "" {
-			// A core event names its record and matter; the matter rides along as the payload.
-			it.Payload, _ = json.Marshal(map[string]string{"matter_id": env.MatterID})
+		if len(env.Data) == zero || string(env.Data) == "null" {
+			// A core event names its record and matter, and an invoices.* or payments.*
+			// event its invoice or plan; those ride along as the payload.
+			p := map[string]string{}
+			for k, v := range map[string]string{"matter_id": env.MatterID, "invoice_id": env.InvoiceID, "plan_id": env.PlanID} {
+				if v != "" {
+					p[k] = v
+				}
+			}
+			if len(p) > zero {
+				it.Payload, _ = json.Marshal(p)
+			}
 		}
 	}
 	if it.EventID == "" || it.Action == "" {
