@@ -851,7 +851,9 @@ func TestItem5MissingCarrierRecordAndStatusAt(t *testing.T) {
 	}
 	k.decode(k.want(k.do(coretest.Staff, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Got it."}), http.StatusOK), &res)
 	pmid := k.str(`SELECT provider_message_id FROM messages WHERE id=$1`, res.MessageID)
-	at := time.Date(2026, 12, 10, 15, 4, 5, 0, time.UTC)
+	// An hour after the send by the module's clock, so the status arrives after the send
+	// answer whatever day the test runs on.
+	at := k.clock.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	k.clock.Set(at)
 	k.push(providerA, "message.status", uuid(), map[string]any{"provider_message_id": pmid, "status": "delivered",
 		"error_code": nil, "error_text": nil, "cost": nil, "currency": nil})
