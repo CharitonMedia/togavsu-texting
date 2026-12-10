@@ -1274,19 +1274,24 @@ func (s *Server) failSend(ctx context.Context, msgID, code, msg string, cause er
 // went: its status is the answer, with no error. Any other text didn't go from this call,
 // so the answer is a conflict, never a success: a held text cancelled after the release
 // listed it isn't counted as released, and a reminder whose text failed meanwhile isn't
-// recorded as sent. The conflict is marked Retry while the text may still go: it failed
-// (a repeat can send it, under the usual checks) or another call is handing it over now
-// (a repeat then reads the answer that call stores).
+// recorded as sent. The conflict is marked Retry only while the text may still go:
+// another call is handing it over now (a repeat then reads the answer that call stores),
+// or it failed in a way a repeat may send again (retryableFailure). A text that failed
+// for good (a refused share link, too large, a provider's refusal) or was scheduled,
+// held or cancelled meanwhile isn't marked Retry, so a reminder records the outcome at
+// once, with the text's message_id, instead of waiting a pass.
 func (s *Server) notHandedOver(ctx context.Context, msgID, from string) (string, error) {
-	var status, providerID string
-	if err := s.c.DB.QueryRowContext(ctx, `SELECT status,COALESCE(provider_message_id,'') FROM messages WHERE id=$1`, msgID).Scan(&status, &providerID); err != nil {
+	var status, code, providerID string
+	var created time.Time
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT status,COALESCE(error_code,''),COALESCE(provider_message_id,''),created_at FROM messages WHERE id=$1`, msgID).
+		Scan(&status, &code, &providerID, &created); err != nil {
 		return "", err
 	}
 	if providerID != "" {
 		return status, nil
 	}
 	s.c.Log.Printf("texting: text %s wasn't handed over: it is %s now, not %s", msgID, status, from)
-	retry := status == statusFailed || status == statusSending
+	retry := status == statusSending || retryableFailure(status, code, "", s.remembered(created))
 	msg := "The text changed before it was handed to the provider (it is " + status + " now), so it wasn't sent."
 	if retry {
 		msg += " It can be tried again."
@@ -1444,16 +1449,17 @@ func (s *Server) sendDue(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !on(values, "texting_on") {
-			continue
-		}
 		// A text that may already have gone leaves the queue first (failed:no_answer, or the
 		// status its provider gave when the provider took it), so the opt-out cancel below
 		// never takes its "may have been sent" note away or cancels a text that went, and
-		// a text the provider took isn't listed again on every pass.
+		// a text the provider took isn't listed again on every pass. This runs while
+		// texting is off too: it hands nothing over.
 		if kept, err := s.keepQueuedMaybeSent(ctx, d.id, statusScheduled); err != nil {
 			return err
 		} else if kept {
+			continue
+		}
+		if !on(values, "texting_on") {
 			continue
 		}
 		if state == consentOptedOut || (on(values, "require_consent") && state != consentOptedIn && d.by != byUser) {
