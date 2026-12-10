@@ -178,6 +178,9 @@ type fakeProvider struct {
 	// many more sends go out but lose the answer: the connection drops after the provider
 	// took the text, as a timeout or a crash does.
 	down, lost int
+	// drop makes this many more sends drop the connection before any answer, even a
+	// repeat of a request the provider remembers, as an answer lost on the way back does.
+	drop int
 	// gate, when set, holds the next send until the test releases it.
 	gate *sendGate
 	// answers holds each send's answer by request_id: a provider sends once per request_id
@@ -219,6 +222,14 @@ func (f *fakeProvider) loseAnswers(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lost = n
+}
+
+// dropSends makes the next n sends drop the connection before any answer, a repeat of a
+// remembered request included; nothing new is sent.
+func (f *fakeProvider) dropSends(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.drop = n
 }
 
 // sendGate holds one send at the provider: entered gets a value once the send has
@@ -360,6 +371,11 @@ func (k *kit) installProvider(id string) *fakeProvider {
 					Media    []string `json:"media"`
 				}
 				_ = json.Unmarshal(env.Input, &in)
+				if f.drop > 0 {
+					f.drop--
+					dropConnection(k.t, w)
+					return
+				}
 				if prev, ok := f.answers[env.RequestID]; ok {
 					contractReply(w, prev, "")
 					return

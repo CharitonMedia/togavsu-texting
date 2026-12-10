@@ -108,7 +108,7 @@ func TestFifthReviewNoAnswerResendOnlyWithinSevenDays(t *testing.T) {
 	}{{late, lateID}, {stuck, stuckID}} {
 		r := k.do(coretest.Staff, "POST", path, tc.body)
 		if r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body, "send_failed") || !strings.Contains(r.Body, "may have been sent") ||
-			!strings.Contains(r.Body, "more than 7 days ago") {
+			!strings.Contains(r.Body, "written more than 7 days ago") {
 			t.Fatalf("repeat on day eight: %d %s", r.Code, r.Body)
 		}
 		// The provider would have given its first answer: no provider id means it wasn't asked.

@@ -59,6 +59,15 @@ answers send_failed, saying the text may have been sent. When the provider's ans
 first try arrives after a repeat marked the text no_answer, the text takes the answer and
 the no_answer code and note go.
 
+A repeat of a text that may have reached its provider is never cancelled, held or queued
+for the morning. When the number has opted out, has no consent on record, or an automated
+repeat comes in quiet hours, the repeat is refused (opted_out, no_consent or quiet_hours)
+and the text stays failed as no_answer, so it is filed once with the note that it may have
+been sent. A held or queued text is handed over later with no 7-day check and may move to
+the firm's other number, so a queued text that carries no_answer is set back to failed
+instead of going. Once the provider has given a text its message id, no later try hands it
+over again or marks it failed.
+
 A scheduled or held text whose move to the firm's other number finds that conversation
 changed under it (deleted as spam at that moment) waits for the next pass. Recording
 consent counts only the held texts that went to a provider or now wait to go.
