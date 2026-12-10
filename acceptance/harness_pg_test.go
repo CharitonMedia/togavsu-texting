@@ -175,9 +175,11 @@ type fakeProvider struct {
 	flaky  map[string]int // media refs that answer unavailable this many more times
 	next   int
 	// down makes this many more sends answer unavailable without sending. lost makes this
-	// many more sends go out but lose the answer (a 502), as a timeout after the provider
-	// took it.
+	// many more sends go out but lose the answer: the connection drops after the provider
+	// took the text, as a timeout or a crash does.
 	down, lost int
+	// gate, when set, holds the next send until the test releases it.
+	gate *sendGate
 	// answers holds each send's answer by request_id: a provider sends once per request_id
 	// and repeats the first answer (sms.provider.v1 and the shared request envelope rule).
 	answers map[string]map[string]any
@@ -211,11 +213,52 @@ func (f *fakeProvider) failSends(n int) {
 	f.down = n
 }
 
-// loseAnswers makes the next n sends go out and fail with a 502, so the answer is lost.
+// loseAnswers makes the next n sends go out and then drop the connection, so the answer
+// is lost and the core answers with its own 409.
 func (f *fakeProvider) loseAnswers(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lost = n
+}
+
+// sendGate holds one send at the provider: entered gets a value once the send has
+// reached it, and the send goes on when release is closed.
+type sendGate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+// holdNextSend makes the next send wait at the provider until the gate's release is
+// closed.
+func (f *fakeProvider) holdNextSend() *sendGate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gate = &sendGate{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	return f.gate
+}
+
+func (f *fakeProvider) takeGate() *sendGate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g := f.gate
+	f.gate = nil
+	return g
+}
+
+// dropConnection closes the connection without any answer, as a provider that crashes
+// or times out after taking a request does.
+func dropConnection(t *testing.T, w http.ResponseWriter) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		t.Error("the fixture provider can't drop its connection")
+		return
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		t.Errorf("dropping the connection: %v", err)
+		return
+	}
+	_ = conn.Close()
 }
 
 func (f *fakeProvider) Sends() []sent {
@@ -298,6 +341,12 @@ func (k *kit) installProvider(id string) *fakeProvider {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			if op == "send" {
+				if g := f.takeGate(); g != nil {
+					g.entered <- struct{}{}
+					<-g.release
+				}
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			switch op {
@@ -342,11 +391,10 @@ func (k *kit) installProvider(id string) *fakeProvider {
 				f.answers[env.RequestID] = answer
 				if f.lost > 0 {
 					// The provider took the text, but the answer never made it back: the
-					// call fails with a 502, as a timeout after the provider took it does.
+					// connection drops before any answer, so the real core answers Texting
+					// with its own 409 conflict, "provider did not answer".
 					f.lost--
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusBadGateway)
-					_ = json.NewEncoder(w).Encode(map[string]string{"code": "unavailable", "message": "The fixture provider's answer was lost."})
+					dropConnection(k.t, w)
 					return
 				}
 				contractReply(w, answer, "")

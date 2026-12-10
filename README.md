@@ -48,8 +48,20 @@ linked provider to pick, the reply is refused as texting_off and nothing is sent
 
 A send that failed for a temporary reason is stored as unavailable when it sent nothing
 (the provider refused it as unavailable, or a 429) and as no_answer when it may have
-reached the provider (no answer came back, or a 5xx after the call was sent). Only
-no_answer texts are filed with the note that they may have been sent.
+reached the provider (no answer came back, or a 5xx after the call was sent). The core
+forwards a provider's own answer whatever its status, and answers 409 conflict itself,
+outside the contract's envelope, when the provider didn't answer the forwarded call; Texting
+reads that 409 as no answer too. Only no_answer texts are filed with the note that they may
+have been sent. A repeat of a no_answer text, or of one that stopped while being handed
+over, goes to the same provider only within 7 days of when the text was written, the time
+the contracts say a provider remembers a request. After that it isn't sent again: it
+answers send_failed, saying the text may have been sent. When the provider's answer to the
+first try arrives after a repeat marked the text no_answer, the text takes the answer and
+the no_answer code and note go.
+
+A scheduled or held text whose move to the firm's other number finds that conversation
+changed under it (deleted as spam at that moment) waits for the next pass. Recording
+consent counts only the held texts that went to a provider or now wait to go.
 
 go.mod pins core main at e7b34b32, which has the core's record files, so record filing
 builds and runs without a local go.work.

@@ -26,6 +26,9 @@ type apiError struct {
 	// Answered is true when a provider answered the call itself with an error in the
 	// contract's response envelope, so the request reached it and was refused there.
 	Answered bool
+	// NoAnswer is true when the core said the provider didn't answer a forwarded contract
+	// call (providerCall), so the request may have reached it.
+	NoAnswer bool
 }
 
 func (e *apiError) Error() string { return e.Message }
@@ -201,6 +204,16 @@ func (s *Server) providerCall(ctx context.Context, provider, operation, requestI
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(raw, &e)
+		if resp.StatusCode == http.StatusConflict && e.Code == coreConflict {
+			// The core forwards the provider's own answer, envelope and all, whatever its
+			// status. It answers 409 conflict itself, with no envelope, when the provider
+			// didn't answer the forwarded call at all ("provider did not answer": the
+			// connection failed or dropped, possibly after the provider took the request)
+			// and, before forwarding anything, when the module runtime isn't available. The
+			// two can't be told apart without reading the core's message, so both count as
+			// no answer: a send may have gone, and nothing about it is final.
+			return &apiError{Code: codeUnavailable, Message: "The texting provider didn't answer. Try again in a minute.", Status: http.StatusBadGateway, NoAnswer: true}
+		}
 		if e.Code == "" {
 			e.Code = "unavailable"
 		}

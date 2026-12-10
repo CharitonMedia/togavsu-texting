@@ -146,4 +146,8 @@ const (
 	codeUnavailable          = "unavailable"
 	codeShareLinkUnavailable = "share_link_unavailable"
 	codeNoAnswer             = "no_answer"
+	// coreConflict is the core's own 409 code on a forwarded contract call (providerCall).
+	coreConflict = "conflict"
+	// codeConversationChanged refuses a send whose conversation or text changed under it.
+	codeConversationChanged = "conversation_changed"
 )

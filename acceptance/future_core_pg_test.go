@@ -39,6 +39,9 @@ type futureCore struct {
 	// decoys puts this many record files with other bytes at the top of every matter's
 	// file list (review_fixes5_pg_test.go), and decoyReads counts the version reads of them.
 	decoys, decoyReads int
+	// before runs a function once, before the next request for its method and path goes
+	// on to the core, as another process acting at that moment would.
+	before map[string]func()
 }
 
 // fault answers the next requests to one core path with an error. skip lets that many
@@ -160,7 +163,24 @@ func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// beforeNext runs fn once, before the next request for method and path reaches the core.
+func (f *futureCore) beforeNext(method, path string, fn func()) {
+	f.mu.Lock()
+	if f.before == nil {
+		f.before = map[string]func(){}
+	}
+	f.before[method+" "+path] = fn
+	f.mu.Unlock()
+}
+
 func (f *futureCore) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	fn := f.before[r.Method+" "+r.URL.Path]
+	delete(f.before, r.Method+" "+r.URL.Path)
+	f.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 	if f.injected(w, r) {
 		return
 	}

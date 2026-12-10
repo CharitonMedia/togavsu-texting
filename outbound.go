@@ -118,6 +118,9 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 			return sendResult{}, err
 		}
 		if ok {
+			if p.stale() {
+				return s.staleRepeat(ctx, o, p)
+			}
 			if !p.resend() {
 				return p.answer(ctx, s)
 			}
@@ -185,9 +188,16 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 		return filed.on(sendResult{MessageID: id, ConversationID: conv.ID, Status: statusScheduled, SendAt: &until, HoldReason: holdQuiet}), nil
 	}
 	if quiet && !o.ConfirmQuiet {
+		// A reply that would move to the firm's other number names the conversation it
+		// was written in: the move isn't applied until the text is stored, so the other
+		// conversation isn't on the matter yet.
+		shown := conv.ID
+		if o.move != nil {
+			shown = o.move.old.ID
+		}
 		return sendResult{}, &inputError{Status: http.StatusConflict, Code: "quiet_hours",
 			Msg:   "It's quiet hours for the firm until " + until.In(loc).Format("3:04 PM") + ". Send anyway only if the client expects it.",
-			Extra: map[string]any{"send_at": until.Format(time.RFC3339), "conversation_id": conv.ID}}
+			Extra: map[string]any{"send_at": until.Format(time.RFC3339), "conversation_id": shown}}
 	}
 	id, err := s.insertOut(ctx, o, conv, statusSending, "", nil)
 	if err != nil {
@@ -197,33 +207,59 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 	return filed.on(sendResult{MessageID: id, ConversationID: conv.ID, Status: status}), err
 }
 
-// priorMsg is the text an earlier call with the same request key stored.
+// priorMsg is the text an earlier call with the same request key stored. fresh says it
+// was written less than requestKeep ago, so its provider still remembers its request_id.
 type priorMsg struct {
 	res        sendResult
 	code, text string
 	providerID string
+	fresh      bool
 }
 
 func (s *Server) priorSend(ctx context.Context, key string) (priorMsg, bool, error) {
 	var p priorMsg
 	var sendAt sql.NullTime
-	err := s.c.DB.QueryRowContext(ctx, `SELECT id,conversation_id,status,send_at,hold_reason,COALESCE(error_code,''),COALESCE(error_text,''),COALESCE(provider_message_id,'')
-		FROM messages WHERE request_key=$1`, key).Scan(&p.res.MessageID, &p.res.ConversationID, &p.res.Status, &sendAt, &p.res.HoldReason, &p.code, &p.text, &p.providerID)
+	var created time.Time
+	err := s.c.DB.QueryRowContext(ctx, `SELECT id,conversation_id,status,send_at,hold_reason,COALESCE(error_code,''),COALESCE(error_text,''),COALESCE(provider_message_id,''),created_at
+		FROM messages WHERE request_key=$1`, key).Scan(&p.res.MessageID, &p.res.ConversationID, &p.res.Status, &sendAt, &p.res.HoldReason, &p.code, &p.text, &p.providerID, &created)
 	if err == sql.ErrNoRows {
 		return p, false, nil
 	}
 	if sendAt.Valid {
 		p.res.SendAt = &sendAt.Time
 	}
+	p.fresh = s.remembered(created)
 	return p, err == nil, err
+}
+
+// requestKeep is how long a provider remembers a request_id: it returns the same result
+// for the same request_id for at least 7 days and never repeats a side effect (the
+// contracts' request envelope rule). After that a repeat could send the text again.
+var requestKeep = oneDay * time.Duration(contractKeepDays)
+
+// remembered says a text written at created is still inside requestKeep, by the module's
+// clock.
+func (s *Server) remembered(created time.Time) bool {
+	return s.now().Sub(created) < requestKeep
 }
 
 // retryableFailure says a failed text may go to the same provider again: its send failed
 // for a temporary reason and no provider message id was stored. The provider's request_id
 // is the message id, so the provider sends it at most once even when the first try reached
-// it (codeNoAnswer).
-func retryableFailure(status, code, providerID string) bool {
-	return status == statusFailed && providerID == "" && (code == codeUnavailable || code == codeShareLinkUnavailable || code == codeNoAnswer)
+// it (codeNoAnswer), but only while it remembers that request_id: fresh says the text is
+// still inside requestKeep. A text that sent nothing (unavailable, share_link_unavailable)
+// may go again at any age.
+func retryableFailure(status, code, providerID string, fresh bool) bool {
+	if status != statusFailed || providerID != "" {
+		return false
+	}
+	switch code {
+	case codeUnavailable, codeShareLinkUnavailable:
+		return true
+	case codeNoAnswer:
+		return fresh
+	}
+	return false
 }
 
 // neverReached says a failed text is known not to have reached any provider: the provider
@@ -242,9 +278,38 @@ func mayHaveGone(status, code, providerID string) bool {
 
 // resend says the earlier text should go to the provider again: its first try failed for
 // a temporary reason, or it stopped while being handed over. The provider's request_id is
-// the message id, so the provider sends it at most once.
+// the message id, so the provider sends it at most once while it remembers it.
 func (p priorMsg) resend() bool {
-	return p.res.Status == statusSending || retryableFailure(p.res.Status, p.code, p.providerID)
+	return (p.res.Status == statusSending && p.fresh) || retryableFailure(p.res.Status, p.code, p.providerID, p.fresh)
+}
+
+// stale says the earlier text may have reached its provider (mayHaveGone) more than
+// requestKeep ago, so the provider may no longer remember its request_id and could send it
+// a second time.
+func (p priorMsg) stale() bool {
+	return !p.fresh && mayHaveGone(p.res.Status, p.code, p.providerID)
+}
+
+// staleMaybeSentMsg is the answer for a text that may have been sent, when its provider
+// may no longer remember the request.
+const staleMaybeSentMsg = "This text may have been sent: Texting handed it to the provider and no answer came back. " +
+	"That was more than 7 days ago, and the provider only remembers a text that long, so sending it again could reach the client twice. " +
+	"Check with the client, and write a new text if it still needs to go."
+
+// staleRepeat answers a repeat of a text that may have been sent more than requestKeep
+// ago, as unlinkedMaybeSent does for a provider that is no longer linked: it isn't sent
+// again, a text still sending is marked failed with codeNoAnswer so it is filed as
+// possibly sent, and the answer says so. When another call changed the text first, the
+// answer is for the text as it is now.
+func (s *Server) staleRepeat(ctx context.Context, o outText, p priorMsg) (sendResult, error) {
+	done, err := s.maybeSentRefusal(ctx, o, p, staleMaybeSentMsg)
+	if done == nil && err == nil {
+		done, err = s.answerAgain(ctx, o.RequestKey)
+	}
+	if done != nil {
+		return *done, err
+	}
+	return sendResult{}, err
 }
 
 // answer is the honest result for an earlier text that won't be sent again: a text that
@@ -362,6 +427,13 @@ const maybeSentMsg = "This text may have been sent: Texting handed it to the pro
 // when it comes), and the sender writes a new text on purpose. It answers nil when the
 // text is known never to have reached the provider, so it can move.
 func (s *Server) unlinkedMaybeSent(ctx context.Context, o outText, p priorMsg) (*sendResult, error) {
+	return s.maybeSentRefusal(ctx, o, p, maybeSentMsg)
+}
+
+// maybeSentRefusal refuses to send again a text whose first try may have reached its
+// provider (mayHaveGone), with msg as the reason. It reads the text again under a lock and
+// answers nil when it no longer may have gone.
+func (s *Server) maybeSentRefusal(ctx context.Context, o outText, p priorMsg, msg string) (*sendResult, error) {
 	tx, err := s.c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -382,7 +454,7 @@ func (s *Server) unlinkedMaybeSent(ctx context.Context, o outText, p priorMsg) (
 	}
 	if status == statusSending {
 		if _, err := tx.ExecContext(ctx, `UPDATE messages SET status='failed',error_code=$2,error_text=$3,updated_at=$4 WHERE id=$1 AND status='sending'`,
-			p.res.MessageID, codeNoAnswer, maybeSentMsg, s.now()); err != nil {
+			p.res.MessageID, codeNoAnswer, msg, s.now()); err != nil {
 			return nil, err
 		}
 	}
@@ -391,7 +463,7 @@ func (s *Server) unlinkedMaybeSent(ctx context.Context, o outText, p priorMsg) (
 	}
 	res := p.res
 	res.Status = statusFailed
-	return &res, &inputError{Status: http.StatusUnprocessableEntity, Code: "send_failed", Msg: maybeSentMsg, Extra: map[string]any{"message_id": res.MessageID}}
+	return &res, &inputError{Status: http.StatusUnprocessableEntity, Code: "send_failed", Msg: msg, Extra: map[string]any{"message_id": res.MessageID}}
 }
 
 // answerAgain answers with the text that now holds the request key, when another repeat
@@ -402,7 +474,7 @@ func (s *Server) answerAgain(ctx context.Context, key string) (*sendResult, erro
 		return nil, err
 	}
 	if !ok {
-		return nil, conflict("conversation_changed", "The text changed while it was being sent again. Try again.")
+		return nil, conflict(codeConversationChanged, "The text changed while it was being sent again. Try again.")
 	}
 	res, err := again.answer(ctx, s)
 	return &res, err
@@ -646,7 +718,7 @@ func (s *Server) applyMove(ctx context.Context, tx *sql.Tx, mv *convMove, now ti
 	var matter string
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(matter_id,'') FROM conversations WHERE id=$1 FOR UPDATE`, mv.to).Scan(&matter); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return conflict("conversation_changed", "The conversation changed while the text was being sent. Try again.")
+			return conflict(codeConversationChanged, "The conversation changed while the text was being sent. Try again.")
 		}
 		return err
 	}
@@ -1024,9 +1096,15 @@ func (s *Server) recordSend(ctx context.Context, msgID, providerID, status strin
 			return err
 		}
 	}
+	// The provider took the text, so a failure an earlier try stored (no_answer, set by a
+	// repeat while this request still waited, or unavailable and share_link_unavailable
+	// from a try that sent nothing) no longer holds: its code and its "may have been sent"
+	// or "try again" text are cleared with it. A failure a status event gave is kept.
 	if _, err := tx.ExecContext(ctx, `UPDATE messages SET provider_message_id=$2,hold_reason='',sent_at=COALESCE(sent_at,$4),updated_at=$4,
+		error_code=CASE WHEN error_code IN ($5,$6,$7) AND NOT EXISTS (SELECT 1 FROM status_events WHERE message_id=$1 AND source='event') THEN NULL ELSE error_code END,
+		error_text=CASE WHEN error_code IN ($5,$6,$7) AND NOT EXISTS (SELECT 1 FROM status_events WHERE message_id=$1 AND source='event') THEN NULL ELSE error_text END,
 		status=CASE WHEN EXISTS (SELECT 1 FROM status_events WHERE message_id=$1 AND source='event') THEN status ELSE $3 END WHERE id=$1`,
-		msgID, providerID, status, s.now()); err != nil {
+		msgID, providerID, status, s.now(), codeNoAnswer, codeUnavailable, codeShareLinkUnavailable); err != nil {
 		return err
 	}
 	var seen int
@@ -1082,16 +1160,20 @@ func temporary(err error) bool {
 	if !errors.As(err, &ae) {
 		return true
 	}
-	return ae.Code == codeUnavailable || ae.Code == "core_unavailable" || ae.Status == http.StatusTooManyRequests || ae.Status >= http.StatusInternalServerError
+	return ae.NoAnswer || ae.Code == codeUnavailable || ae.Code == "core_unavailable" || ae.Status == http.StatusTooManyRequests || ae.Status >= http.StatusInternalServerError
 }
 
 // maybeSent says a temporary send failure may have come after the provider took the text:
-// no answer came back (the core or the provider didn't answer, or answered in a way Texting
-// can't read), or the call failed with a 5xx after it was sent. A provider's own refusal in
+// no answer came back (the core or the provider didn't answer, the core said the provider
+// didn't answer with its own 409, or the answer couldn't be read), or the call failed with
+// a 5xx after it was sent. A provider's own refusal in
 // the contract's envelope (unavailable) and a 429 asking Texting to slow down sent nothing.
 func maybeSent(err error) bool {
 	var ae *apiError
 	if !errors.As(err, &ae) {
+		return true
+	}
+	if ae.NoAnswer {
 		return true
 	}
 	if ae.Answered || ae.Status == http.StatusTooManyRequests {
@@ -1120,10 +1202,20 @@ func (s *Server) shareLink(ctx context.Context, tok, fileID string) (string, err
 // finishes a reply already written instead of writing a second one.
 func (s *Server) autoReply(ctx context.Context, convID, tmpl, key string) error {
 	var prior, status, code, providerID string
-	err := s.c.DB.QueryRowContext(ctx, `SELECT id,status,COALESCE(error_code,''),COALESCE(provider_message_id,'') FROM messages WHERE request_key=$1`, key).Scan(&prior, &status, &code, &providerID)
+	var created time.Time
+	err := s.c.DB.QueryRowContext(ctx, `SELECT id,status,COALESCE(error_code,''),COALESCE(provider_message_id,''),created_at FROM messages WHERE request_key=$1`, key).
+		Scan(&prior, &status, &code, &providerID, &created)
+	fresh := err == nil && s.remembered(created)
 	switch {
-	case err == nil && (status == statusSending || retryableFailure(status, code, providerID)):
+	case err == nil && ((status == statusSending && fresh) || retryableFailure(status, code, providerID, fresh)):
 		return swallowInput(s.deliver(ctx, prior, ""))
+	case err == nil && status == statusSending:
+		// Stopped while being handed over more than requestKeep ago: the provider may no
+		// longer remember the request, so the reply isn't sent again. It is marked as one
+		// whose answer was lost, and is filed as possibly sent.
+		_, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='failed',error_code=$2,error_text=$3,updated_at=$4 WHERE id=$1 AND status='sending'`,
+			prior, codeNoAnswer, staleMaybeSentMsg, s.now())
+		return err
 	case err == nil:
 		return nil
 	case !errors.Is(err, sql.ErrNoRows):
@@ -1247,6 +1339,13 @@ func (s *Server) moveQueued(ctx context.Context, values map[string]string, linke
 		return "", nil
 	}
 	var ie *inputError
+	if errors.As(err, &ie) && ie.Code == codeConversationChanged {
+		// The conversation on the firm's other number went away between finding it and
+		// moving the text, as when the spam sweep deletes an empty one at that moment. That
+		// clears up by itself, so the text stays as it is for the next pass.
+		s.c.Log.Printf("texting: text %s waits: its conversation on the firm's other number changed while it moved", msgID)
+		return "", nil
+	}
 	if errors.As(err, &ie) && !ie.Retry {
 		s.c.Log.Printf("texting: text %s can't go from the firm's other number: %s", msgID, ie.Code)
 		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='failed',error_code=$3,error_text=$4,updated_at=$5 WHERE id=$1 AND status=$2`,

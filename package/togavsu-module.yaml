@@ -147,6 +147,7 @@ help:
         Delete works only on a conversation on no matter and needs confirm true. Link and assign-matter file every text on the matter.
         An agent's send follows the same consent, opt-out and quiet hours rules as a person's.
         A send on a conversation whose provider is no longer linked goes from the provider setting's number; the answer names the new conversation_id, moved_from_conversation_id and from_number, and GET conversations/{id} lists the earlier conversation's notes.
+        A repeat with the same send_key goes to the provider again only within 7 days of the first try when that try may have reached it; after that the answer is send_failed, saying the text may have been sent, and it isn't sent again.
 events:
   - calendar_event.created
   - calendar_event.updated
