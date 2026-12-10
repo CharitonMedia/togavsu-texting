@@ -65,8 +65,12 @@ repeat comes in quiet hours, the repeat is refused (opted_out, no_consent or qui
 and the text stays failed as no_answer, so it is filed once with the note that it may have
 been sent. A held or queued text is handed over later with no 7-day check and may move to
 the firm's other number, so a queued text that carries no_answer is set back to failed
-instead of going. Once the provider has given a text its message id, no later try hands it
-over again or marks it failed.
+instead of going, before an opt-out cancel or a quiet-hours reschedule can touch it, and
+recording consent doesn't count it. Once the provider has given a text its message id, no
+later try hands it over again or marks it failed. A text is handed over only while it is
+still in the status the pass or call found it in, so a reminder text cancelled after the
+scheduled pass listed it (the reminder moved) never goes. A reminder whose repeat is
+refused in quiet hours stays scheduled and goes on the first pass after they end.
 
 A scheduled or held text whose move to the firm's other number finds that conversation
 changed under it (deleted as spam at that moment) waits for the next pass. Recording

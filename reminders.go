@@ -435,6 +435,12 @@ func (s *Server) fireReminder(ctx context.Context, r reminderRow) (string, strin
 	if err != nil {
 		var ie *inputError
 		if errors.As(err, &ie) && ie.Status < http.StatusInternalServerError && ie.Status != http.StatusBadGateway {
+			if ie.Retry {
+				// A refusal marked Retry clears up by itself, as quiet hours do for a repeat
+				// of a text that may already have gone: the reminder stays scheduled, and
+				// the next pass after it clears tries again.
+				return "", "", "", err
+			}
 			return schedSkipped, ie.Msg, "", nil
 		}
 		if errors.As(err, &ie) {
