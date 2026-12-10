@@ -1,6 +1,8 @@
 package texting
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,5 +167,39 @@ func TestPRD132NoCursorWorkflow(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(".forgejo", "workflows", "lane.yml")); !os.IsNotExist(err) {
 		t.Error("the Cursor lane workflow is still here")
+	}
+}
+
+// A send that failed for a temporary reason is no_answer only when it may have reached
+// the provider: no answer came back, or a 5xx after the call was sent. The provider's own
+// refusal in its envelope and a 429 sent nothing.
+func TestMaybeSent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no answer at all", errors.New("connection reset"), true},
+		{"the core didn't answer", &apiError{Code: "core_unavailable", Status: http.StatusServiceUnavailable}, true},
+		{"a 502 after the call", &apiError{Code: "unavailable", Status: http.StatusBadGateway}, true},
+		{"an answer Texting can't read", &apiError{Code: "invalid_response", Status: http.StatusBadGateway}, true},
+		{"the provider refused as unavailable", &apiError{Code: "unavailable", Status: http.StatusServiceUnavailable, Answered: true}, false},
+		{"slow down", &apiError{Code: "unavailable", Status: http.StatusTooManyRequests}, false},
+	} {
+		if got := maybeSent(tc.err); got != tc.want {
+			t.Errorf("%s: maybeSent %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if !retryableFailure(statusFailed, codeNoAnswer, "") || neverReached(statusFailed, codeNoAnswer, "") || !mayHaveGone(statusFailed, codeNoAnswer, "") {
+		t.Error("a no_answer text goes again only through its own provider")
+	}
+	if !neverReached(statusFailed, codeUnavailable, "") || mayHaveGone(statusFailed, codeUnavailable, "") || !neverReached(statusFailed, codeShareLinkUnavailable, "") {
+		t.Error("an unavailable text never reached the provider")
+	}
+	if !mayHaveGone(statusSending, "", "") || neverReached(statusSending, "", "") {
+		t.Error("a text stopped while being handed over may have gone")
+	}
+	if answerLost(textFacts{Direction: "out", Status: statusFailed, ErrorCode: codeUnavailable}) || !answerLost(textFacts{Direction: "out", Status: statusFailed, ErrorCode: codeNoAnswer}) {
+		t.Error("only a no_answer text is filed as possibly sent")
 	}
 }

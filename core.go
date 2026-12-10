@@ -23,6 +23,9 @@ type apiError struct {
 	Code    string
 	Message string
 	Status  int
+	// Answered is true when a provider answered the call itself with an error in the
+	// contract's response envelope, so the request reached it and was refused there.
+	Answered bool
 }
 
 func (e *apiError) Error() string { return e.Message }
@@ -222,7 +225,7 @@ func (s *Server) providerCall(ctx context.Context, provider, operation, requestI
 		if wrap.Error != nil {
 			code, msg = wrap.Error.Code, wrap.Error.Message
 		}
-		return &apiError{Code: code, Message: msg, Status: contractStatus(code)}
+		return &apiError{Code: code, Message: msg, Status: contractStatus(code), Answered: true}
 	}
 	if out == nil {
 		return nil

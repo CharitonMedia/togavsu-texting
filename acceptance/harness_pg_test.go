@@ -175,7 +175,8 @@ type fakeProvider struct {
 	flaky  map[string]int // media refs that answer unavailable this many more times
 	next   int
 	// down makes this many more sends answer unavailable without sending. lost makes this
-	// many more sends go out but lose the answer, as a timeout after the provider took it.
+	// many more sends go out but lose the answer (a 502), as a timeout after the provider
+	// took it.
 	down, lost int
 	// answers holds each send's answer by request_id: a provider sends once per request_id
 	// and repeats the first answer (sms.provider.v1 and the shared request envelope rule).
@@ -210,7 +211,7 @@ func (f *fakeProvider) failSends(n int) {
 	f.down = n
 }
 
-// loseAnswers makes the next n sends go out and answer unavailable.
+// loseAnswers makes the next n sends go out and fail with a 502, so the answer is lost.
 func (f *fakeProvider) loseAnswers(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -340,8 +341,12 @@ func (k *kit) installProvider(id string) *fakeProvider {
 					map[string]string{"content-type": "application/json", "x-request-id": "req-" + pmid}, original, kept, paths)}
 				f.answers[env.RequestID] = answer
 				if f.lost > 0 {
+					// The provider took the text, but the answer never made it back: the
+					// call fails with a 502, as a timeout after the provider took it does.
 					f.lost--
-					contractReply(w, nil, "unavailable")
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadGateway)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "unavailable", "message": "The fixture provider's answer was lost."})
 					return
 				}
 				contractReply(w, answer, "")

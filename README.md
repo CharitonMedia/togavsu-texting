@@ -36,8 +36,20 @@ reply goes through the provider the Provider setting picks, from that provider's
 assigned to the sender (else a shared one). That opens or continues the conversation
 between the new firm number and the same client number, on the same contact and matter,
 and the earlier conversation's thread shows a note that texts to this client now go from
-the new number. A repeat of a send whose first try never finished goes the same way. With
-no linked provider to pick, the reply is refused as texting_off and nothing is sent.
+the new number. When the client's conversation on the new number is already on a different
+matter, the reply is refused as filed_elsewhere, whoever sends it. A reply refused by any
+check (opt-out, consent, quiet hours, files) leaves no note and no link. A held or
+scheduled reply goes the same way when it goes. A repeat of a send that failed and sent
+nothing goes the same way too, after the same checks. A repeat of a send that may have
+reached the old provider (no answer came back, or it stopped while being handed over) is
+never sent from the new number, since that provider can't tell it apart from a new text:
+it answers send_failed, saying the text may have been sent, and is filed as such. With no
+linked provider to pick, the reply is refused as texting_off and nothing is sent.
+
+A send that failed for a temporary reason is stored as unavailable when it sent nothing
+(the provider refused it as unavailable, or a 429) and as no_answer when it may have
+reached the provider (no answer came back, or a 5xx after the call was sent). Only
+no_answer texts are filed with the note that they may have been sent.
 
 go.mod pins core main at e7b34b32, which has the core's record files, so record filing
 builds and runs without a local go.work.

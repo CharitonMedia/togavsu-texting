@@ -153,15 +153,17 @@ func (s *Server) loadFacts(ctx context.Context, msgID string) (textFacts, error)
 }
 
 // answerLost says a sent text may have reached the provider though Texting never got the
-// provider's answer: the send failed as unavailable (no answer, or the provider or the
-// core failing on its side) and no provider message id was stored. Texting never sends
+// provider's answer: the send failed with codeNoAnswer (no answer came back, or the call
+// failed with a 5xx after it was sent) and no provider message id was stored. A send the
+// provider refused as unavailable, or the core refused with a 429, sent nothing and isn't
+// one of these. Texting never sends
 // it again on its own; it is filed with a note that it may have been sent.
 func answerLost(f textFacts) bool {
-	return f.Direction == "out" && f.ProviderMsgID == "" && f.Status == statusFailed && f.ErrorCode == codeUnavailable
+	return f.Direction == "out" && f.ProviderMsgID == "" && f.Status == statusFailed && f.ErrorCode == codeNoAnswer
 }
 
 // lostAnswerSQL is answerLost for a messages row m.
-const lostAnswerSQL = `(m.direction='out' AND COALESCE(m.provider_message_id,'')='' AND m.status='failed' AND m.error_code='unavailable')`
+const lostAnswerSQL = `(m.direction='out' AND COALESCE(m.provider_message_id,'')='' AND m.status='failed' AND m.error_code='no_answer')`
 
 // due says whether a text on a matter is ready to file: a received text once its pictures
 // are fetched, a sent text once it has a final status or the wait in outbound_file_hours

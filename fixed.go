@@ -137,8 +137,13 @@ var (
 )
 
 // codeUnavailable and codeShareLinkUnavailable mark a send that failed for a temporary
-// reason before the provider took it, so it may be sent again.
+// reason and sent nothing: the provider refused it as unavailable, the core asked Texting
+// to slow down (429), or no share link could be made for an attachment. codeNoAnswer marks
+// a send that may have reached the provider: no answer came back, or the call failed with
+// a 5xx after it was sent. All three may be sent again through the same provider, which
+// sends at most once per request_id; only codeNoAnswer may have been sent already.
 const (
 	codeUnavailable          = "unavailable"
 	codeShareLinkUnavailable = "share_link_unavailable"
+	codeNoAnswer             = "no_answer"
 )

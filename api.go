@@ -631,7 +631,7 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 	}
 	a := s.access(v.Token)
 	seen := map[string]bool{}
-	list := []string{}
+	list := []held{}
 	for _, h := range all {
 		ok, known := seen[h.conv]
 		if !known {
@@ -645,15 +645,20 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 			seen[h.conv] = ok
 		}
 		if ok {
-			list = append(list, h.id)
+			list = append(list, h)
 		}
 	}
 	_, loc, err := s.firm(ctx)
 	if err != nil {
 		return zero, err
 	}
+	linked, err := s.providersLinked(ctx)
+	if err != nil {
+		return zero, err
+	}
 	n := zero
-	for _, id := range list {
+	for _, h := range list {
+		id := h.id
 		until, quiet, err := quietUntil(values, s.now(), loc)
 		if err != nil {
 			return n, err
@@ -662,10 +667,20 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 			if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='scheduled',hold_reason='quiet_hours',send_at=$2,updated_at=$3 WHERE id=$1`, id, until, s.now()); err != nil {
 				return n, err
 			}
-		} else if _, err := s.deliver(ctx, id, v.Token); err != nil {
-			var ie *inputError
-			if !errors.As(err, &ie) {
+		} else {
+			// A text whose conversation's provider is no longer linked goes from the
+			// firm's other number, as a reply would (moveQueued).
+			to, err := s.moveQueued(ctx, values, linked, id, h.conv, statusHeld, v.Token)
+			if err != nil {
 				return n, err
+			}
+			if to != "" {
+				if _, err := s.deliver(ctx, to, v.Token); err != nil {
+					var ie *inputError
+					if !errors.As(err, &ie) {
+						return n, err
+					}
+				}
 			}
 		}
 		n++

@@ -261,8 +261,8 @@ func TestThirdReviewLostAnswerFiledWithMark(t *testing.T) {
 	k.fakes[providerA].loseAnswers(1)
 	k.do(coretest.Staff, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Answer lost on the way back."})
 	msg := k.str(`SELECT id FROM messages WHERE body='Answer lost on the way back.'`)
-	if got := k.str(`SELECT status||':'||COALESCE(error_code,'')||':'||COALESCE(provider_message_id,'') FROM messages WHERE id=$1`, msg); got != "failed:unavailable:" {
-		t.Fatalf("text %s, want failed:unavailable: with no provider message id", got)
+	if got := k.str(`SELECT status||':'||COALESCE(error_code,'')||':'||COALESCE(provider_message_id,'') FROM messages WHERE id=$1`, msg); got != "failed:no_answer:" {
+		t.Fatalf("text %s, want failed:no_answer: with no provider message id", got)
 	}
 	k.fakes[providerA].mu.Lock()
 	pmid, _ := k.fakes[providerA].answers[msg]["provider_message_id"].(string)

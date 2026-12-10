@@ -6,6 +6,15 @@
 -- sent_at is when the provider took an outbound text; the outbound filing wait counts from it.
 ALTER TABLE messages ADD COLUMN sent_at timestamptz;
 
+-- A sent text whose send may have reached the provider though no answer came back is
+-- stored failed with error_code 'no_answer' and no provider message id (no answer, or the
+-- call failed with a 5xx after it was sent). It is never sent again on its own and is
+-- filed after the wait with a note that it may have been sent. A send refused as
+-- 'unavailable' or 'share_link_unavailable' sent nothing. This index finds the texts whose
+-- answer was lost, for the filing pass and for the statuses kept in case they are theirs.
+CREATE INDEX messages_answer_lost ON messages (provider, created_at)
+  WHERE direction = 'out' AND status = 'failed' AND error_code = 'no_answer';
+
 -- A mark for each share link Texting sent with a text (its first bytes, length and
 -- SHA-256, never the link), so a later message.status whose carrier record still holds
 -- one is stored as null, as the send answer is.
