@@ -183,6 +183,24 @@ type fakeProvider struct {
 	// echo makes the send answer's carrier record keep the media links, as a faulty
 	// provider that forgot to remove them would.
 	echo bool
+	// filed lists every media_filed call's media_ref in order; filedDown makes this many
+	// more media_filed calls answer unavailable.
+	filed     []string
+	filedDown int
+}
+
+// Filed is every media_ref the provider was told is saved, in order.
+func (f *fakeProvider) Filed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.filed...)
+}
+
+// failFiled makes the next n media_filed calls answer unavailable.
+func (f *fakeProvider) failFiled(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filedDown = n
 }
 
 // failSends makes the next n sends answer unavailable and send nothing.
@@ -207,7 +225,15 @@ func (f *fakeProvider) Sends() []sent {
 
 func (f *fakeProvider) numberID() string { return f.id + "-num-1" }
 
+// providerManifest declares the sms.provider.v1 operations. providerB is a provider
+// built before media_filed existed, so it doesn't declare it.
 func providerManifest(id string) []byte {
+	filed := `      - name: media_filed
+        path: /contracts/sms/media_filed
+`
+	if id == providerB {
+		filed = ""
+	}
 	return []byte(`# Fixture sms.provider.v1 provider for acceptance tests only.
 id: ` + id + `
 name: SMS fixture ` + id + `
@@ -235,7 +261,7 @@ provides:
         path: /contracts/sms/send
       - name: media
         path: /contracts/sms/media
-`)
+` + filed)
 }
 
 func (k *kit) installProvider(id string) *fakeProvider {
@@ -339,6 +365,18 @@ func (k *kit) installProvider(id string) *fakeProvider {
 					return
 				}
 				contractReply(w, map[string]any{"content_type": "image/jpeg", "bytes_base64": base64.StdEncoding.EncodeToString(data)}, "")
+			case "media_filed":
+				var in struct {
+					Ref string `json:"media_ref"`
+				}
+				_ = json.Unmarshal(env.Input, &in)
+				if f.filedDown > 0 {
+					f.filedDown--
+					contractReply(w, nil, "unavailable")
+					return
+				}
+				f.filed = append(f.filed, in.Ref)
+				contractReply(w, map[string]any{}, "")
 			default:
 				contractReply(w, nil, "unsupported")
 			}

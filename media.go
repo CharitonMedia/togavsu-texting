@@ -66,12 +66,73 @@ func (s *Server) fetchMedia(ctx context.Context, msgID, provider string) error {
 			continue
 		}
 		name := mediaName(from, s.now().Format("2006-01-02"), i, out.ContentType)
-		if _, err := s.c.DB.ExecContext(ctx, `UPDATE media SET state='staged',staged=$2,staged_at=$3,content_type=$4,file_name=$5,size_bytes=$6,updated_at=$3 WHERE id=$1`,
+		// The bytes and the owed media_filed are saved together. Only once this has
+		// committed does Texting tell the provider it may let go of its copy.
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE media SET state='staged',staged=$2,staged_at=$3,content_type=$4,file_name=$5,size_bytes=$6,updated_at=$3,provider_confirm='owed' WHERE id=$1`,
 			r.id, data, s.now(), out.ContentType, name, len(data)); err != nil {
 			return err
 		}
+		s.confirmMedia(ctx, r.id, provider, r.ref)
 	}
 	s.fileStaged(ctx, "", convID)
+	return nil
+}
+
+// confirmMedia tells the provider, with media_filed, that Texting has saved one
+// picture's bytes, so the provider may delete its own copy. It never holds up filing:
+// a failure leaves the picture owed, and the processor tries again each pass until the
+// provider answers ok. A provider that doesn't offer media_filed (one built before it
+// existed) has nothing to wait for, so the picture counts as confirmed. It reports
+// whether the provider can be tried again this pass.
+func (s *Server) confirmMedia(ctx context.Context, id, provider, ref string) bool {
+	err := s.providerCall(ctx, provider, "media_filed", "", map[string]any{"media_ref": ref}, nil)
+	var ae *apiError
+	if err != nil && !(errors.As(err, &ae) && ae.Code == "not_found") {
+		s.c.Log.Printf("texting: telling provider %s that picture %s is saved waits: %s", provider, id, errCode(err))
+		return false
+	}
+	if _, err := s.c.DB.ExecContext(ctx, `UPDATE media SET provider_confirm='done' WHERE id=$1 AND provider_confirm='owed'`, id); err != nil {
+		s.c.Log.Printf("texting: noting picture %s confirmed: %v", id, err)
+	}
+	return true
+}
+
+// confirmOwedMedia repeats media_filed for every picture whose provider hasn't answered
+// ok yet, oldest first. A provider that fails is left for the next pass.
+func (s *Server) confirmOwedMedia(ctx context.Context) error {
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT md.id,m.provider,md.provider_media_ref FROM media md JOIN messages m ON m.id=md.message_id
+		WHERE md.provider_confirm='owed' ORDER BY md.staged_at,md.id LIMIT 200`)
+	if err != nil {
+		return err
+	}
+	type owed struct{ id, provider, ref string }
+	var list []owed
+	for rows.Next() {
+		var o owed
+		var ref sql.NullString
+		if err := rows.Scan(&o.id, &o.provider, &ref); err != nil {
+			rows.Close()
+			return err
+		}
+		o.ref = ref.String
+		list = append(list, o)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	down := map[string]bool{}
+	for _, o := range list {
+		if down[o.provider] {
+			continue
+		}
+		if !s.confirmMedia(ctx, o.id, o.provider, o.ref) {
+			down[o.provider] = true
+		}
+	}
 	return nil
 }
 

@@ -46,7 +46,7 @@ permissions:
   - scope: firm:read
     reason: Use the firm's name and time zone in replies, reminders and quiet hours.
   - scope: contracts:call
-    reason: Call linked sms.provider.v1 providers to list numbers, send texts and fetch pictures.
+    reason: Call linked sms.provider.v1 providers to list numbers, send texts, fetch pictures and confirm each picture is saved.
   - scope: contracts:provide
     reason: Offer sms.send.v1 so other modules can text a client a link.
 widgets:

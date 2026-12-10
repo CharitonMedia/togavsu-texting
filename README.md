@@ -16,9 +16,19 @@ record file, with its delivery history and every carrier record the provider pas
 Texts on no matter can be deleted as spam, and are deleted automatically
 unlinked_text_days (default 30) after they arrived. Each conversation on no matter has
 an Assign to matter button. Postgres triggers that Texting installs refuse any delete or
-change of a text on a matter, whatever runs the SQL; one effect is that the core can't
-merge a matter that holds texts. The section "Texts kept as records" in docs/SPEC.md has the
+change of a text on a matter, whatever runs the SQL. They still let a core matter merge
+move a conversation and its record files from the merged matter to the surviving one,
+since the texts stay on a matter and are never deleted; taking a conversation off its
+matter is refused. The section "Texts kept as records" in docs/SPEC.md has the
 design.
+
+Each picture a client texts in is fetched through the provider's media operation and
+saved in Texting (staged, then filed on the matter once there is one). Only after the
+bytes are saved does Texting call the provider's media_filed for that picture, so the
+provider can delete its own copy; until then the provider keeps it and answers every
+media call with the file. A failed media_filed is tried again on every processor pass
+until the provider answers ok, and never holds up filing. A provider built before
+media_filed existed doesn't offer it, so Texting counts those pictures as confirmed.
 
 Record filing builds against the core's record file support, which isn't in the
 pinned core yet. See "Not working yet" in docs/SPEC.md.

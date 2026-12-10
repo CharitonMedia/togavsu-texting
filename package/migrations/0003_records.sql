@@ -96,6 +96,12 @@ CREATE INDEX carrier_records_message ON carrier_records (message_id, created_at)
 -- earlier try may have filed before its answer was lost.
 ALTER TABLE media ADD COLUMN file_attempts integer NOT NULL DEFAULT 0;
 
+-- Whether Texting still owes the provider its media_filed word for a picture: 'owed' once
+-- the bytes are saved in Texting, 'done' once the provider answered ok (or offers no
+-- media_filed), '' when nothing was saved. The processor repeats owed ones each pass.
+ALTER TABLE media ADD COLUMN provider_confirm text NOT NULL DEFAULT '';
+CREATE INDEX media_provider_confirm ON media (provider_confirm) WHERE provider_confirm = 'owed';
+
 -- A conversation deleted as spam by hand, so a repeat of the same delete request (same
 -- request_key, same person) is answered as done. Anyone else gets not found.
 CREATE TABLE deleted_conversations (

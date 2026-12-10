@@ -394,7 +394,6 @@ func TestFix7GuardsRefuseRawChanges(t *testing.T) {
 		{`DELETE FROM conversations WHERE id=$1`, []any{conv}},
 		{`UPDATE messages SET body='I never sent that' WHERE id=$1`, []any{msg}},
 		{`UPDATE conversations SET matter_id=NULL WHERE id=$1`, []any{conv}},
-		{`UPDATE conversations SET matter_id=$2 WHERE id=$1`, []any{conv, other}},
 		{`UPDATE carrier_records SET record='{}' WHERE message_id=$1`, []any{msg}},
 		{`UPDATE record_files SET content='changed' WHERE message_id=$1`, []any{msg}},
 		{`UPDATE media SET state='expired' WHERE message_id=$1`, []any{msg}},
@@ -418,6 +417,19 @@ func TestFix7GuardsRefuseRawChanges(t *testing.T) {
 	if k.count(`SELECT COUNT(*) FROM messages WHERE id=$1 AND body='This threat must stay'`, msg) != 1 || k.count(`SELECT COUNT(*) FROM media WHERE message_id=$1 AND state='filed'`, msg) != 1 ||
 		k.count(`SELECT COUNT(*) FROM conversations WHERE id=$1 AND matter_id=$2`, conv, w.Matter) != 1 || k.count(`SELECT COUNT(*) FROM carrier_records WHERE message_id=$1`, msg) != 1 {
 		t.Fatal("a guarded row changed")
+	}
+	// Moving the conversation and its record files from one matter to another, as a core
+	// matter merge does, is allowed: the texts stay on a matter and nothing is deleted.
+	for _, q := range []string{`UPDATE conversations SET matter_id=$2 WHERE id=$1`, `UPDATE record_files SET matter_id=$2 WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=$1)`} {
+		if _, err := db.Exec(q, conv, other); err != nil {
+			t.Fatalf("%s: %v, want it allowed", q, err)
+		}
+	}
+	if k.count(`SELECT COUNT(*) FROM conversations WHERE id=$1 AND matter_id=$2`, conv, other) != 1 || k.count(`SELECT COUNT(*) FROM messages WHERE id=$1`, msg) != 1 {
+		t.Fatal("the move to another matter didn't hold")
+	}
+	if _, err := db.Exec(`UPDATE conversations SET matter_id=NULL WHERE id=$1`, conv); err == nil || !strings.Contains(err.Error(), "texting: ") {
+		t.Fatalf("taking the moved conversation off its matter: %v, want the guard to refuse it", err)
 	}
 	// Spam on no matter still goes, by hand.
 	k.fakes[providerA].media["spam-pic"] = []byte("\xff\xd8\xff synthetic spam picture")

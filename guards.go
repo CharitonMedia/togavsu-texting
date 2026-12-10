@@ -11,13 +11,16 @@ import (
 // migration check allows only tables, indexes and views in a migration, so Texting adds
 // these guards through its own database login, which owns its schema, each time it
 // starts. They refuse:
-//   - moving a conversation that is on a matter to another matter or to none, and
-//     deleting it;
+//   - taking a conversation that is on a matter off it (matter_id to null), and
+//     deleting it. Moving it from one matter to another is allowed, because a core
+//     matter merge moves the merged matter's rows to the surviving matter (as the
+//     module's own role), and the texts go with it, still never deleted. A record
+//     file's matter moves with the merge for the same reason.
 //   - deleting a text, a picture, a status, a carrier record or a record file whose
 //     conversation is on a matter (a record file row always is);
 //   - changing a text's words or moving it to another conversation;
 //   - changing a carrier record's bytes, a status as received, or a record file's frozen
-//     content, its matter or its core file once set;
+//     content or its core file once set;
 //   - letting go of a picture on a matter (expiring, releasing or emptying it before it
 //     is filed, or changing the core file it was filed as);
 //   - emptying any of these tables while a conversation is on a matter.
@@ -35,8 +38,8 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'texting: this conversation is on a matter, so its texts are kept as records and it can''t be deleted' USING ERRCODE = 'restrict_violation';
   END IF;
-  IF NEW.matter_id IS DISTINCT FROM OLD.matter_id THEN
-    RAISE EXCEPTION 'texting: this conversation is on a matter, so its texts are kept as records there and it can''t move' USING ERRCODE = 'restrict_violation';
+  IF NEW.matter_id IS NULL THEN
+    RAISE EXCEPTION 'texting: this conversation is on a matter, so its texts are kept as records and it can''t be taken off it' USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
 END $$`,
@@ -84,7 +87,7 @@ BEGIN
       RAISE EXCEPTION 'texting: a picture on a matter is kept until it is filed and never let go' USING ERRCODE = 'restrict_violation';
     END IF;
   ELSIF TG_TABLE_NAME = 'record_files' THEN
-    IF NEW.message_id IS DISTINCT FROM OLD.message_id OR NEW.matter_id IS DISTINCT FROM OLD.matter_id
+    IF NEW.message_id IS DISTINCT FROM OLD.message_id OR NEW.matter_id IS NULL
       OR (OLD.content IS NOT NULL AND (NEW.content IS DISTINCT FROM OLD.content OR NEW.name IS DISTINCT FROM OLD.name OR NEW.sha256 IS DISTINCT FROM OLD.sha256))
       OR (OLD.file_id IS NOT NULL AND NEW.file_id IS DISTINCT FROM OLD.file_id) THEN
       RAISE EXCEPTION 'texting: a text''s record file is frozen once built and never changes' USING ERRCODE = 'restrict_violation';
