@@ -477,14 +477,33 @@ func (s *Server) fireReminder(ctx context.Context, r reminderRow) (string, strin
 				// the next pass after it clears tries again.
 				return "", "", "", err
 			}
-			return schedSkipped, ie.Msg, "", nil
+			// A refusal that names the reminder's text (a 409 such as text_changed, or a 422
+			// send_failed for a text that failed for good) keeps its message_id, so the
+			// reminder stays linked to that text and cancelReminders can still find it.
+			msg := ""
+			if ie.Status == http.StatusConflict || ie.Status == http.StatusUnprocessableEntity {
+				msg = textOf(res, ie)
+			}
+			return schedSkipped, ie.Msg, msg, nil
 		}
 		if errors.As(err, &ie) {
-			return schedFailed, ie.Msg, res.MessageID, nil
+			return schedFailed, ie.Msg, textOf(res, ie), nil
 		}
 		return "", "", "", err
 	}
 	return schedSent, "", res.MessageID, nil
+}
+
+// textOf is the id of the text a send answer names: the result's message_id, else the
+// error's.
+func textOf(res sendResult, ie *inputError) string {
+	if res.MessageID != "" {
+		return res.MessageID
+	}
+	if id, ok := ie.Extra["message_id"].(string); ok {
+		return id
+	}
+	return ""
 }
 
 // recipient is the matter's primary client party and that contact's mobile number.

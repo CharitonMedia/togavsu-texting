@@ -112,9 +112,9 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 	}
 	if hasKind {
 		switch *in.LinkKind {
-		case "invoice", "plan", "payment_method":
+		case "invoice", "plan", "payment_method", "signature":
 		default:
-			return contractErr("invalid_input", "link_kind must be invoice, plan or payment_method.", nil)
+			return contractErr("invalid_input", "link_kind must be invoice, plan, payment_method or signature.", nil)
 		}
 		if !strings.Contains(in.Body, "{link}") {
 			return contractErr("invalid_input", "body needs {link} where the portal address goes.", nil)
@@ -178,10 +178,19 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 	}
 	body := in.Body
 	if hasKind {
+		// The address always comes from the core (CORE-42). For signature, link_id is the
+		// signing request id and the core gives its portal signing page, which needs the
+		// portal sign-in; Texting never builds an address or takes one from the caller.
 		link, err := s.portalLink(ctx, tok, *in.LinkKind, *in.LinkID)
 		if err != nil {
 			if isRefused(err) {
 				return contractErr("not_found", "The client portal has no address for that record.", nil)
+			}
+			// A core that doesn't serve this kind yet (an older core and signature) refuses
+			// it as a validation error; that won't clear up on a retry, so nothing is sent.
+			var ae *apiError
+			if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Code == "validation" {
+				return contractErr("invalid_input", "Togavsu doesn't give a client portal address for that link_kind or link_id, so nothing was sent.", nil)
 			}
 			return contractErr("unavailable", "Togavsu couldn't give the client portal address. Try again.", nil)
 		}

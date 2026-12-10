@@ -72,13 +72,25 @@ still in the status the pass or call found it in, so a reminder text cancelled a
 scheduled pass listed it (the reminder moved) never goes. Such a refused hand-over is an
 error (text_changed), never a success: recording consent doesn't count a held text
 cancelled in the meantime, and a reminder whose text failed just before its repeat went
-stays scheduled (the refusal is marked "try again" while the text is failed or still being
-handed over) and goes on the next pass. A reminder whose repeat is refused in quiet hours
-stays scheduled and goes on the first pass after they end. When a reminder moves or is
-cancelled, a text it left waiting that may already have gone isn't cancelled: it goes back
-to failed as no_answer first and keeps its note. A queued text the provider already took
-(it has a provider message id) leaves the queue with the status the provider gave, so it
-isn't cancelled and isn't listed again on every pass.
+stays scheduled (the refusal is marked "try again" while the text is still being handed
+over, or failed in a way a repeat may send again) and goes on the next pass. A text that
+failed for good (a refused share link, too large, a provider's refusal) or was scheduled,
+held or cancelled meanwhile isn't marked "try again": the reminder is recorded skipped at
+once and keeps the text's message_id, so a later move or cancel of the reminder still
+finds the text. A reminder whose repeat is refused in quiet hours stays scheduled and goes
+on the first pass after they end. When a reminder moves or is cancelled, a text it left
+waiting that may already have gone isn't cancelled: it goes back to failed as no_answer
+first and keeps its note. A queued text the provider already took (it has a provider
+message id) leaves the queue with the status the provider gave, so it isn't cancelled and
+isn't listed again on every pass. The scheduled pass does this while texting is off too.
+
+sms.send.v1 takes link_kind invoice, plan, payment_method or signature, with link_id. For
+signature, link_id is the signing request id. Texting asks the core for the client portal
+address (CORE-42, GET /api/v1/portal/links with the caller's context) and puts it where
+body has {link}; it never builds an address. The signature address is the portal page that
+opens signing after the portal sign-in, so the text filed on the matter holds no address
+that signs without one. A core that doesn't serve the kind refuses it as a validation
+error, and the send answers invalid_input and sends nothing.
 
 A scheduled or held text whose move to the firm's other number finds that conversation
 changed under it (deleted as spam at that moment) waits for the next pass. Recording

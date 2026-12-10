@@ -14,3 +14,6 @@ pending:
   - runtime: texting.upload_idempotency
     core: core Idempotency-Key on file uploads
     reason: The core doesn't yet replay POST /api/v1/files for a repeated Idempotency-Key, so after a lost upload answer Texting looks for its earlier copy by origin and sha256 before it files again.
+  - runtime: texting.signature_links
+    core: CORE-42
+    reason: sms.send.v1 with link_kind signature needs CORE-42's signature kind (the client portal signing page), which the pinned core doesn't serve yet. Until it does, such a send answers invalid_input and sends nothing.

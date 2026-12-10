@@ -42,6 +42,20 @@ type futureCore struct {
 	// before runs a function once, before the next request for its method and path goes
 	// on to the core, as another process acting at that moment would.
 	before map[string]func()
+	// signatures are the signing request ids the CORE-42 signature kind gives an address
+	// for (the integration core's portal page, /portal/signatures/{id}); any other id is
+	// not found. noSignature makes the portal links endpoint refuse kind=signature as a
+	// validation error, as a core without the signature kind does. linkReads lists each
+	// portal link read as kind, id and whether it carried a viewer context.
+	signatures  map[string]bool
+	noSignature bool
+	linkReads   []linkRead
+}
+
+// linkRead is one GET /api/v1/portal/links the fixture answered.
+type linkRead struct {
+	kind, id string
+	context  bool
 }
 
 // fault answers the next requests to one core path with an error. skip lets that many
@@ -56,7 +70,7 @@ type fault struct {
 }
 
 func newFutureCore(t *testing.T, coreURL string) *futureCore {
-	f := &futureCore{invoices: map[string]map[string]any{}, gone: map[string]bool{}, hidden: map[string]bool{}}
+	f := &futureCore{invoices: map[string]map[string]any{}, gone: map[string]bool{}, hidden: map[string]bool{}, signatures: map[string]bool{}}
 	f.setCore(coreURL)
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
@@ -83,6 +97,27 @@ func (f *futureCore) invoice(id string, inv map[string]any) {
 	f.mu.Lock()
 	f.invoices[id] = inv
 	f.mu.Unlock()
+}
+
+// signingRequest makes the signature kind give an address for this signing request id.
+func (f *futureCore) signingRequest(id string) {
+	f.mu.Lock()
+	f.signatures[id] = true
+	f.mu.Unlock()
+}
+
+// withoutSignatureKind makes the portal links endpoint refuse kind=signature as a core
+// that doesn't serve it does.
+func (f *futureCore) withoutSignatureKind() {
+	f.mu.Lock()
+	f.noSignature = true
+	f.mu.Unlock()
+}
+
+func (f *futureCore) portalLinkReads() []linkRead {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]linkRead(nil), f.linkReads...)
 }
 
 func (f *futureCore) shareLinks() []string {
@@ -192,7 +227,21 @@ func (f *futureCore) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/portal/links":
 			q := r.URL.Query()
-			writeOK(w, map[string]string{"url": "https://portal.example.test/portal/pay?kind=" + q.Get("kind") + "&id=" + q.Get("id")})
+			kind, id := q.Get("kind"), q.Get("id")
+			f.mu.Lock()
+			f.linkReads = append(f.linkReads, linkRead{kind: kind, id: id, context: r.Header.Get(texting.ContextHeader) != ""})
+			known, noSig := f.signatures[id], f.noSignature
+			f.mu.Unlock()
+			switch {
+			case kind == "invoice" || kind == "plan" || kind == "payment_method":
+				writeOK(w, map[string]string{"url": "https://portal.example.test/portal/pay?kind=" + kind + "&id=" + id})
+			case kind == "signature" && !noSig && known:
+				writeOK(w, map[string]string{"kind": kind, "id": id, "url": "https://portal.example.test/portal/signatures/" + url.PathEscape(id)})
+			case kind == "signature" && !noSig:
+				writeProblemJSON(w, http.StatusNotFound, "not_found", "signature request not found")
+			default:
+				writeProblemJSON(w, http.StatusBadRequest, "validation", "kind must be invoice, plan or payment_method.")
+			}
 			return
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/files/") && strings.HasSuffix(r.URL.Path, "/share-link"):
 			link := "https://files.example.test/s/" + strings.ReplaceAll(uuid(), "-", "") + "?sig=" + strings.ReplaceAll(uuid(), "-", "")
@@ -207,6 +256,13 @@ func (f *futureCore) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httputil.NewSingleHostReverseProxy(core).ServeHTTP(w, r)
+}
+
+// writeProblemJSON answers as the core's writeErr does.
+func writeProblemJSON(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "message": msg, "status": status})
 }
 
 func writeOK(w http.ResponseWriter, v any) {
