@@ -121,7 +121,7 @@ help:
         Every setting is on the **Texting admin** tab with its default.
 
         - **Texting on** (off): nothing is sent or reminded until it's on.
-        - **Provider**: the linked provider that sends. Texts come in from every linked provider.
+        - **Provider**: the linked provider that sends. Texts come in from every linked provider. A reply in a conversation goes from that conversation's firm number while its provider is linked. Once that provider is unlinked, a reply goes through this provider instead, and the conversation with that client continues from this provider's number, on the same contact and matter. The earlier conversation shows a note that texts to the client now go from the new number.
         - **Require consent** (on) and **A client's first text counts as consent** (on).
         - **Stop, start and help replies**: what the firm texts back. {firm_name} is the firm's name.
         - **Quiet hours** (8:00 PM to 8:00 AM in the firm's time zone).
@@ -146,6 +146,7 @@ help:
         Actions: POST conversations/{id}/send, link, assign-matter, assign, done, not-client, new-contact, read, delete; consent; snippets; numbers/refresh; numbers/{id}; settings; release.
         Delete works only on a conversation on no matter and needs confirm true. Link and assign-matter file every text on the matter.
         An agent's send follows the same consent, opt-out and quiet hours rules as a person's.
+        A send on a conversation whose provider is no longer linked goes from the provider setting's number; the answer names the new conversation_id, moved_from_conversation_id and from_number, and GET conversations/{id} lists the earlier conversation's notes.
 events:
   - calendar_event.created
   - calendar_event.updated

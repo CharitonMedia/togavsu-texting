@@ -154,3 +154,19 @@ CREATE TABLE job_runs (
   name text PRIMARY KEY,
   last_run_at timestamptz NOT NULL
 );
+
+-- A note on a conversation's thread that texts to this client now go from another firm
+-- number (sms.provider.v1 Setup): the provider that owns this conversation's firm number
+-- was no longer linked when someone replied, so the reply went through the provider the
+-- provider setting picks, in the conversation between that provider's number and the same
+-- outside number, on the same contact and matter. One note per pair of conversations.
+CREATE TABLE conversation_moves (
+  id TEXT PRIMARY KEY,
+  created_at timestamptz NOT NULL,
+  conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+  to_conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+  firm_e164 text NOT NULL,
+  firm_label text NOT NULL DEFAULT '',
+  UNIQUE (conversation_id, to_conversation_id)
+);
+CREATE INDEX conversation_moves_to ON conversation_moves (to_conversation_id);

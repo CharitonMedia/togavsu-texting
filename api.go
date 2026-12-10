@@ -35,7 +35,12 @@ func (s *Server) apiConversation(w http.ResponseWriter, r *http.Request, v viewe
 		s.fail(w, r, err)
 		return
 	}
-	out := map[string]any{"conversation": cv, "messages": msgs}
+	moves, err := s.moves(r.Context(), c.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := map[string]any{"conversation": cv, "messages": msgs, "notes": moves}
 	if c.MatterID == "" && c.State != stateNotClient {
 		cands, err := s.candidates(r.Context(), v.Token, c.Outside)
 		if err != nil {
@@ -128,6 +133,9 @@ func (s *Server) sendAndAnswer(w http.ResponseWriter, r *http.Request, v viewer,
 		msg = "Your text is held until someone records the client's consent on the conversation."
 	case statusFailed, statusUndeliver:
 		msg = "The provider couldn't deliver the text."
+	}
+	if res.MovedFromConversationID != "" {
+		msg += " The texting provider for this conversation's firm number is no longer linked, so the text went from " + displayPhone(res.FromNumber) + ", and the conversation with this client continues there."
 	}
 	if res.FiledOnMatter != "" {
 		msg += " This number's texts are filed on " + res.FiledOnMatter + ", so the text and any reply are there."

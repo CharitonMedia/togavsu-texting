@@ -89,6 +89,10 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	if d.Moves, err = s.moves(ctx, c.ID); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if c.MatterID == "" && c.State != stateNotClient {
 		if d.Candidates, err = s.candidates(ctx, v.Token, c.Outside); err != nil {
 			s.fail(w, r, err)

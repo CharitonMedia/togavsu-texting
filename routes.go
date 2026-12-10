@@ -28,7 +28,7 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/admin", Summary: "Texting admin page", Admin: true, h: s.adminPage},
 
 		{Method: "GET", Path: "/api/conversations", Summary: "List conversations (filter=all|mine|shared|triage|done), 200 at a time; pass next as cursor for the next page", h: s.apiConversations},
-		{Method: "GET", Path: "/api/conversations/{id}", Summary: "Read a conversation with its messages, consent and triage candidates", h: s.apiConversation},
+		{Method: "GET", Path: "/api/conversations/{id}", Summary: "Read a conversation with its messages, notes, consent and triage candidates", h: s.apiConversation},
 		{Method: "POST", Path: "/api/conversations/{id}/send", Summary: "Send a text on a conversation (body, file_ids, snippet_id, confirm_quiet, send_key)", h: s.apiSend},
 		{Method: "POST", Path: "/api/conversations/{id}/link", Summary: "Link a conversation to a contact and matter (matter_id, contact_id); same as assign-matter", h: s.apiLink},
 		{Method: "GET", Path: "/api/conversations/{id}/matter-choices", Summary: "Contacts and matters a conversation can be assigned to (contact_id, contact_q to search contacts, q to search matters)", h: s.apiMatterChoices},

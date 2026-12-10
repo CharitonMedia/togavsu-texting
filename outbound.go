@@ -77,13 +77,19 @@ type sendResult struct {
 	// matter the sender can see, so the text and the client's replies go there.
 	FiledOnMatterID string `json:"filed_on_matter_id,omitempty"`
 	FiledOnMatter   string `json:"filed_on_matter,omitempty"`
+	// MovedFromConversationID is set when a reply was asked for in a conversation whose
+	// provider is no longer linked, so it went from FromNumber in ConversationID instead.
+	MovedFromConversationID string `json:"moved_from_conversation_id,omitempty"`
+	FromNumber              string `json:"from_number,omitempty"`
 }
 
-// filedOn is the other matter a text's conversation is filed on, if any.
-type filedOn struct{ id, label string }
+// filedOn is the other matter a text's conversation is filed on, if any, and the
+// conversation a reply was asked for in when it went from another firm number.
+type filedOn struct{ id, label, movedFrom, fromNumber string }
 
 func (f filedOn) on(r sendResult) sendResult {
 	r.FiledOnMatterID, r.FiledOnMatter = f.id, f.label
+	r.MovedFromConversationID, r.FromNumber = f.movedFrom, f.fromNumber
 	return r
 }
 
@@ -129,7 +135,9 @@ func (s *Server) sendText(ctx context.Context, o outText) (sendResult, error) {
 			return sendResult{}, err
 		}
 		if !contains(linked, conv.Provider) {
-			return sendResult{}, errTextingOff
+			if conv, filed, err = s.replyElsewhere(ctx, values, linked, conv, o); err != nil {
+				return sendResult{}, err
+			}
 		}
 	} else {
 		if conv, filed, err = s.conversationFor(ctx, values, linked, o); err != nil {
@@ -251,8 +259,15 @@ func (s *Server) resendPrior(ctx context.Context, values map[string]string, link
 	if err != nil {
 		return sendResult{}, err
 	}
+	var filed filedOn
 	if !contains(linked, conv.Provider) {
-		return sendResult{}, errTextingOff
+		var done *sendResult
+		if conv, filed, p, done, err = s.moveUnsent(ctx, values, linked, conv, o, p); err != nil || done != nil {
+			if done != nil {
+				return *done, err
+			}
+			return sendResult{}, err
+		}
 	}
 	res := sendResult{MessageID: p.res.MessageID, ConversationID: conv.ID}
 	state, err := s.consentState(ctx, conv.Outside)
@@ -268,14 +283,14 @@ func (s *Server) resendPrior(ctx context.Context, values map[string]string, link
 		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_code=$2,error_text=$3,updated_at=$4 WHERE id=$1`, res.MessageID, code, msg, s.now()); err != nil {
 			return sendResult{}, err
 		}
-		return res, conflict(code, msg)
+		return filed.on(res), conflict(code, msg)
 	}
 	if noConsent {
 		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='held',hold_reason=$2,updated_at=$3 WHERE id=$1`, res.MessageID, holdNoConsent, s.now()); err != nil {
 			return sendResult{}, err
 		}
 		res.Status, res.HoldReason = statusHeld, holdNoConsent
-		return res, nil
+		return filed.on(res), nil
 	}
 	_, loc, err := s.firm(ctx)
 	if err != nil {
@@ -290,7 +305,7 @@ func (s *Server) resendPrior(ctx context.Context, values map[string]string, link
 			return sendResult{}, err
 		}
 		res.Status, res.SendAt, res.HoldReason = statusScheduled, &until, holdQuiet
-		return res, nil
+		return filed.on(res), nil
 	}
 	if quiet && !o.ConfirmQuiet {
 		return sendResult{}, &inputError{Status: http.StatusConflict, Code: "quiet_hours",
@@ -298,7 +313,83 @@ func (s *Server) resendPrior(ctx context.Context, values map[string]string, link
 			Extra: map[string]any{"send_at": until.Format(time.RFC3339), "conversation_id": conv.ID}}
 	}
 	res.Status, err = s.deliver(ctx, res.MessageID, o.Token)
-	return res, err
+	return filed.on(res), err
+}
+
+// moveUnsent handles a repeat of a text whose first try never finished (it stopped while
+// being handed over, or failed for a temporary reason) when the provider that owns its
+// conversation's firm number is no longer linked. That provider can't be asked again, so
+// the text goes as a reply would (replyElsewhere): a copy with the same words, files and
+// sender is stored in the conversation from the new firm number and takes the request key,
+// and the earlier text is marked failed with a note saying where it went. A text the first
+// try stopped on may have reached the old provider, so it is kept as one whose answer was
+// lost (failed, unavailable) and filed with that note. done is the answer when another
+// repeat of the same request moved the text first.
+func (s *Server) moveUnsent(ctx context.Context, values map[string]string, linked []string, conv convRow, o outText, p priorMsg) (convRow, filedOn, priorMsg, *sendResult, error) {
+	newConv, filed, err := s.replyElsewhere(ctx, values, linked, conv, o)
+	if err != nil {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	defer tx.Rollback()
+	var m struct {
+		body, kind, sentBy, status, code, providerID string
+		user, module                                 sql.NullString
+	}
+	err = tx.QueryRowContext(ctx, `SELECT body,kind,sent_by,sent_by_user_id,sent_by_module,status,COALESCE(error_code,''),COALESCE(provider_message_id,'')
+		FROM messages WHERE id=$1 AND request_key=$2 FOR UPDATE`, p.res.MessageID, o.RequestKey).
+		Scan(&m.body, &m.kind, &m.sentBy, &m.user, &m.module, &m.status, &m.code, &m.providerID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	if errors.Is(err, sql.ErrNoRows) || !(m.status == statusSending || retryableFailure(m.status, m.code, m.providerID)) {
+		// Another repeat of this request got here first: answer with the text that now
+		// holds the request key.
+		_ = tx.Rollback()
+		again, ok, err := s.priorSend(ctx, o.RequestKey)
+		if err != nil {
+			return convRow{}, filedOn{}, p, nil, err
+		}
+		if !ok {
+			return convRow{}, filedOn{}, p, nil, conflict("conversation_changed", "The text changed while it was being sent again. Try again.")
+		}
+		res, err := again.answer(ctx, s)
+		return convRow{}, filedOn{}, p, &res, err
+	}
+	now := s.now()
+	note := "The provider for this firm number is no longer linked, so this text went from " + displayPhone(filed.fromNumber) + " instead."
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET request_key=NULL,status='failed',error_code=CASE WHEN status='sending' THEN $2 ELSE error_code END,
+		error_text=$3,updated_at=$4 WHERE id=$1`, p.res.MessageID, codeUnavailable, note, now); err != nil {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	id := ids.New()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,status,hold_reason,send_at,sent_by,sent_by_user_id,sent_by_module,request_key,timeline_state,
+		firm_e164,firm_label)
+		VALUES($1,$2,$2,$3,'out',$4,$5,$6,'sending','',NULL,$7,$8,$9,$10,'pending',`+firmNumberCopy+`)`,
+		id, now, newConv.ID, m.body, m.kind, newConv.Provider, m.sentBy, m.user, m.module, o.RequestKey); err != nil {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	files, err := queryIDs(ctx, tx, `SELECT file_id FROM media WHERE message_id=$1 AND direction='out' AND file_id IS NOT NULL ORDER BY created_at,id`, p.res.MessageID)
+	if err != nil {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	for _, f := range files {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO media(id,created_at,updated_at,message_id,direction,file_id,state) VALUES($1,$2,$2,$3,'out',$4,'attached')`, ids.New(), now, id, f); err != nil {
+			return convRow{}, filedOn{}, p, nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET last_message_at=$2,updated_at=$2 WHERE id=$1`, newConv.ID, now); err != nil {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return convRow{}, filedOn{}, p, nil, err
+	}
+	s.c.Log.Printf("texting: text %s: its provider is no longer linked, so it goes again as text %s", p.res.MessageID, id)
+	p.res.MessageID, p.res.ConversationID = id, newConv.ID
+	return newConv, filed, p, nil, nil
 }
 
 // conversationFor finds or starts the conversation for a text with no conversation yet:
@@ -311,27 +402,9 @@ func (s *Server) conversationFor(ctx context.Context, values map[string]string, 
 	if !validE164(to) {
 		return convRow{}, filedOn{}, conflict("no_number", "There's no mobile number to text.")
 	}
-	provider := strings.TrimSpace(values["provider"])
-	if provider == "" && len(linked) == one {
-		provider = linked[zero]
-	}
-	if !contains(linked, provider) {
-		return convRow{}, filedOn{}, errTextingOff
-	}
-	number, err := s.pickNumber(ctx, provider, o.UserID)
+	number, err := s.settingNumber(ctx, values, linked, o.UserID)
 	if err != nil {
 		return convRow{}, filedOn{}, err
-	}
-	if number == "" {
-		if err := s.refreshNumbers(ctx, provider); err != nil {
-			return convRow{}, filedOn{}, err
-		}
-		if number, err = s.pickNumber(ctx, provider, o.UserID); err != nil {
-			return convRow{}, filedOn{}, err
-		}
-	}
-	if number == "" {
-		return convRow{}, filedOn{}, conflict("no_number", "Texting has no firm number to send from. An admin can refresh numbers on the Texting admin tab.")
 	}
 	id, _, err := s.ensureConversation(ctx, number, to, false)
 	if err != nil {
@@ -358,6 +431,123 @@ func (s *Server) conversationFor(ctx context.Context, values map[string]string, 
 		return convRow{}, filedOn{}, err
 	}
 	return c, filedOn{id: other.ID, label: other.Label()}, nil
+}
+
+// settingNumber is the firm number a text in no conversation yet goes from: the provider
+// setting picks the provider (the only linked one when the setting is empty), and that
+// provider's number assigned to the sender goes first, else one of its shared numbers.
+func (s *Server) settingNumber(ctx context.Context, values map[string]string, linked []string, userID string) (string, error) {
+	provider := strings.TrimSpace(values["provider"])
+	if provider == "" && len(linked) == one {
+		provider = linked[zero]
+	}
+	if !contains(linked, provider) {
+		return "", errTextingOff
+	}
+	number, err := s.pickNumber(ctx, provider, userID)
+	if err != nil {
+		return "", err
+	}
+	if number == "" {
+		if err := s.refreshNumbers(ctx, provider); err != nil {
+			return "", err
+		}
+		if number, err = s.pickNumber(ctx, provider, userID); err != nil {
+			return "", err
+		}
+	}
+	if number == "" {
+		return "", conflict("no_number", "Texting has no firm number to send from. An admin can refresh numbers on the Texting admin tab.")
+	}
+	return number, nil
+}
+
+// replyElsewhere is the conversation a reply goes into when the provider that owns the
+// conversation's firm number is no longer linked (sms.provider.v1 Setup). The reply goes
+// as a text in no conversation would, through the provider the setting picks and from
+// its number, so it opens or continues the conversation between that firm number and the
+// same outside number. That conversation takes the earlier one's contact and matter, and
+// the earlier thread gets a note that texts to this client now go from the new number.
+// With no linked provider to pick, the reply is refused as texting_off.
+func (s *Server) replyElsewhere(ctx context.Context, values map[string]string, linked []string, old convRow, o outText) (convRow, filedOn, error) {
+	number, err := s.settingNumber(ctx, values, linked, o.UserID)
+	if err != nil {
+		return convRow{}, filedOn{}, err
+	}
+	id, _, err := s.ensureConversation(ctx, number, old.Outside, false)
+	if err != nil {
+		return convRow{}, filedOn{}, err
+	}
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return convRow{}, filedOn{}, err
+	}
+	defer tx.Rollback()
+	now := s.now()
+	// The conversation row is locked first, so a delete as spam or a link made at the same
+	// moment either comes before this or waits for it.
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT true FROM conversations WHERE id=$1 FOR UPDATE`, id).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return convRow{}, filedOn{}, conflict("conversation_changed", "The conversation changed while the text was being sent. Try again.")
+		}
+		return convRow{}, filedOn{}, err
+	}
+	if old.MatterID != "" {
+		linkedBy := old.LinkedBy
+		if linkedBy == "" || linkedBy == "none" {
+			linkedBy = "send"
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET contact_id=COALESCE(contact_id,$2),matter_id=$3,
+			state=CASE WHEN state IN ('triage','not_client') THEN 'open' ELSE state END,
+			linked_by=CASE WHEN matter_id IS NULL THEN $4 ELSE linked_by END,
+			assigned_user_id=COALESCE(assigned_user_id,$5),updated_at=$6
+			WHERE id=$1 AND (matter_id IS NULL OR matter_id=$3)`,
+			id, nullable(old.ContactID), old.MatterID, linkedBy, nullable(old.Assigned), now); err != nil {
+			return convRow{}, filedOn{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET contact_id=COALESCE(contact_id,$2),
+			state=CASE WHEN state='triage' THEN $3 ELSE state END,
+			assigned_user_id=COALESCE(assigned_user_id,$4),updated_at=$5
+			WHERE id=$1 AND matter_id IS NULL`,
+			id, nullable(old.ContactID), old.State, nullable(old.Assigned), now); err != nil {
+			return convRow{}, filedOn{}, err
+		}
+	}
+	var e164, label string
+	if err := tx.QueryRowContext(ctx, `SELECT e164,label FROM numbers WHERE id=$1`, number).Scan(&e164, &label); err != nil {
+		return convRow{}, filedOn{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_moves(id,created_at,conversation_id,to_conversation_id,firm_e164,firm_label)
+		VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (conversation_id,to_conversation_id) DO NOTHING`,
+		ids.New(), now, old.ID, id, e164, label); err != nil {
+		return convRow{}, filedOn{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return convRow{}, filedOn{}, err
+	}
+	s.c.Log.Printf("texting: conversation %s: its provider %s is no longer linked, so the reply goes in conversation %s", old.ID, old.Provider, id)
+	c, err := s.loadConv(ctx, id)
+	if err != nil {
+		return convRow{}, filedOn{}, err
+	}
+	moved := filedOn{movedFrom: old.ID, fromNumber: e164}
+	if c.MatterID == "" || c.MatterID == old.MatterID {
+		return c, moved, nil
+	}
+	// The new firm number's conversation with this client was already filed on another
+	// matter. Texts on a matter stay on it, so the reply goes there only when the sender
+	// can read that matter, as for a text started from a matter.
+	other, err := s.getMatter(ctx, o.Token, c.MatterID)
+	if err != nil {
+		if isRefused(err) {
+			return convRow{}, filedOn{}, conflict("filed_elsewhere", "This conversation's texting provider is no longer linked, and this client's texts from the firm's other number are filed on another matter you can't see, so the text wasn't sent. Ask someone who works on that matter to send it.")
+		}
+		return convRow{}, filedOn{}, err
+	}
+	moved.id, moved.label = other.ID, other.Label()
+	return c, moved, nil
 }
 
 func (s *Server) pickNumber(ctx context.Context, provider, userID string) (string, error) {

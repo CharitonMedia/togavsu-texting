@@ -408,6 +408,41 @@ func (s *Server) visibleConv(ctx context.Context, v viewer, id string) (convRow,
 	return c, cv, nil
 }
 
+// moveView is a note on a thread that texts to this client now go from another firm
+// number, because this conversation's texting provider was no longer linked when someone
+// replied (sms.provider.v1 Setup).
+type moveView struct {
+	At             time.Time `json:"at"`
+	ConversationID string    `json:"conversation_id"`
+	FirmNumber     string    `json:"firm_number"`
+	FirmLabel      string    `json:"firm_number_label,omitempty"`
+	Note           string    `json:"note"`
+}
+
+// moves lists the thread's notes that texts to this client now go from another firm
+// number, oldest first.
+func (s *Server) moves(ctx context.Context, convID string) ([]moveView, error) {
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT created_at,to_conversation_id,firm_e164,firm_label FROM conversation_moves WHERE conversation_id=$1 ORDER BY created_at,id`, convID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []moveView{}
+	for rows.Next() {
+		var m moveView
+		if err := rows.Scan(&m.At, &m.ConversationID, &m.FirmNumber, &m.FirmLabel); err != nil {
+			return nil, err
+		}
+		from := displayPhone(m.FirmNumber)
+		if m.FirmLabel != "" {
+			from += " (" + m.FirmLabel + ")"
+		}
+		m.Note = "Texts to this client now go from " + from + ", because the texting provider for this conversation's firm number is no longer linked."
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (s *Server) messages(ctx context.Context, tok, convID string) ([]messageView, error) {
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT id,direction,body,kind,status,hold_reason,send_at,COALESCE(error_text,''),sent_by,COALESCE(sent_by_user_id,''),COALESCE(sent_by_module,''),created_at,
 		COALESCE(provider_message_id,'') FROM messages WHERE conversation_id=$1 ORDER BY created_at,id`, convID)

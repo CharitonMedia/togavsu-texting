@@ -30,5 +30,14 @@ media call with the file. A failed media_filed is tried again on every processor
 until the provider answers ok, and never holds up filing. A provider built before
 media_filed existed doesn't offer it, so Texting counts those pictures as confirmed.
 
-Record filing builds against the core's record file support, which isn't in the
-pinned core yet. See "Not working yet" in docs/SPEC.md.
+A reply in a conversation goes from that conversation's firm number, through the
+provider that owns it, while that provider is linked. Once it is no longer linked, the
+reply goes through the provider the Provider setting picks, from that provider's number
+assigned to the sender (else a shared one). That opens or continues the conversation
+between the new firm number and the same client number, on the same contact and matter,
+and the earlier conversation's thread shows a note that texts to this client now go from
+the new number. A repeat of a send whose first try never finished goes the same way. With
+no linked provider to pick, the reply is refused as texting_off and nothing is sent.
+
+go.mod pins core main at e7b34b32, which has the core's record files, so record filing
+builds and runs without a local go.work.

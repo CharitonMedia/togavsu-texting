@@ -280,6 +280,7 @@ type pageData struct {
 	NextPage     string
 	Conv         *convView
 	Messages     []messageView
+	Moves        []moveView
 	Candidates   []candidate
 	Snippets     []snippetView
 	Files        []fileView

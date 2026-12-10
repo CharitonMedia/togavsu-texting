@@ -8,6 +8,7 @@
 {{if eq .Filing "filed"}}<p class="filed">Filed on the matter: <a href="/files/{{.FiledFileID}}" target="_top">{{.FiledName}}</a></p>{{else if eq .Filing "not_filed"}}<p class="notice">Not filed yet: {{.FilingReason}}</p>{{end}}
 {{range .StatusUpdates}}{{if .Filed}}<p class="filed">Status update filed on the matter: <a href="/files/{{.FileID}}" target="_top">{{.Name}}</a></p>{{else}}<p class="notice">Status update not filed yet: {{if .Reason}}{{.Reason}}{{else}}Texting is filing it now.{{end}}</p>{{end}}{{end}}
 {{if not $.Conv.MatterID}}<p><a href="{{page (print "/conversations/" $.Conv.ID "/delete?message_id=" .ID)}}">Delete as spam</a></p>{{end}}</article>{{else}}<p class="empty">No texts yet.</p>{{end}}
+{{range .Moves}}<article class="msg note"><p class="meta">Note · {{when .At}}</p><p>{{.Note}}</p><p><a href="{{page (print "/conversations/" .ConversationID)}}">Open the conversation from {{.FirmNumber | phone}}</a></p></article>{{end}}
 </section>
 {{with .Consent}}<h2>Consent</h2><p>{{if eq .State "opted_in"}}Agreed to texts{{if .How}}: {{.How}}{{end}}{{if .By}} · recorded by {{.By}}{{end}}{{else if eq .State "opted_out"}}Opted out by texting STOP. Nobody can text this number until the client texts START.{{else}}No consent on record.{{end}}</p>{{end}}
 {{if and .Consent (ne .Consent.State "opted_out") (ne .Consent.State "opted_in")}}
