@@ -35,7 +35,12 @@ func (s *Server) apiConversation(w http.ResponseWriter, r *http.Request, v viewe
 		s.fail(w, r, err)
 		return
 	}
-	out := map[string]any{"conversation": cv, "messages": msgs}
+	moves, err := s.moves(r.Context(), c.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := map[string]any{"conversation": cv, "messages": msgs, "notes": moves}
 	if c.MatterID == "" && c.State != stateNotClient {
 		cands, err := s.candidates(r.Context(), v.Token, c.Outside)
 		if err != nil {
@@ -129,6 +134,9 @@ func (s *Server) sendAndAnswer(w http.ResponseWriter, r *http.Request, v viewer,
 	case statusFailed, statusUndeliver:
 		msg = "The provider couldn't deliver the text."
 	}
+	if res.MovedFromConversationID != "" {
+		msg += " The texting provider for this conversation's firm number is no longer linked, so the text went from " + displayPhone(res.FromNumber) + ", and the conversation with this client continues there."
+	}
 	if res.FiledOnMatter != "" {
 		msg += " This number's texts are filed on " + res.FiledOnMatter + ", so the text and any reply are there."
 	}
@@ -193,38 +201,81 @@ func (s *Server) apiLink(w http.ResponseWriter, r *http.Request, v viewer) {
 			in.MatterID = strings.TrimSpace(r.FormValue("matter_id"))
 		}
 	}
-	c, _, err := s.visibleConv(r.Context(), v, r.PathValue("id"))
+	s.assignAndAnswer(w, r, v, in.MatterID, in.ContactID)
+}
+
+// linkConversation puts a conversation on a matter the viewer can read and files every
+// text and picture on it as records. A conversation already on a matter stays there: its
+// texts are records on that matter and can't move.
+func (s *Server) linkConversation(ctx context.Context, v viewer, c convRow, cv convView, matterID, contactID string) (matterBrief, error) {
+	if matterID == "" {
+		return matterBrief{}, unprocessable("Pick a matter to link this conversation to.")
+	}
+	m, err := s.getMatter(ctx, v.Token, matterID)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return matterBrief{}, err
 	}
-	if in.MatterID == "" {
-		s.fail(w, r, unprocessable("Pick a matter to link this conversation to."))
-		return
+	if c.MatterID != "" && c.MatterID != m.ID {
+		return matterBrief{}, conflict("kept_as_record", "This conversation is on "+cv.MatterLabel+". Its texts are kept as records on that matter, so it can't move to another matter.")
 	}
-	m, err := s.getMatter(r.Context(), v.Token, in.MatterID)
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	if contactID == "" {
+		contactID = c.ContactID
 	}
-	if in.ContactID == "" {
-		in.ContactID = c.ContactID
-	}
-	if in.ContactID != "" {
-		if _, err := s.getContact(r.Context(), v.Token, in.ContactID); err != nil {
-			s.fail(w, r, err)
-			return
+	if contactID != "" {
+		if _, err := s.getContact(ctx, v.Token, contactID); err != nil {
+			return matterBrief{}, err
 		}
 	}
-	if _, err := s.c.DB.ExecContext(r.Context(), `UPDATE conversations SET matter_id=$2,contact_id=$3,state='open',linked_by='staff',updated_at=$4 WHERE id=$1`,
-		c.ID, m.ID, nullable(in.ContactID), s.now()); err != nil {
+	res, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET matter_id=$2,contact_id=$3,state=CASE WHEN state='done' AND matter_id IS NOT NULL THEN state ELSE 'open' END,
+		linked_by=CASE WHEN matter_id IS NULL THEN 'staff' ELSE linked_by END,updated_at=$4 WHERE id=$1 AND (matter_id IS NULL OR matter_id=$2)`,
+		c.ID, m.ID, nullable(contactID), s.now())
+	if err != nil {
+		return matterBrief{}, err
+	}
+	if n, _ := res.RowsAffected(); n == int64(zero) {
+		return matterBrief{}, conflict("kept_as_record", "Someone put this conversation on another matter just now. Its texts are kept as records there.")
+	}
+	s.catchUp(ctx, v.Token, c.ID)
+	return m, nil
+}
+
+// assignAndAnswer links the conversation and answers with how many of its texts are filed.
+func (s *Server) assignAndAnswer(w http.ResponseWriter, r *http.Request, v viewer, matterID, contactID string) {
+	c, cv, err := s.visibleConv(r.Context(), v, r.PathValue("id"))
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.catchUp(r.Context(), v.Token, c.ID)
-	s.done(w, r, http.StatusOK, map[string]any{"id": c.ID, "matter_id": m.ID, "contact_id": in.ContactID, "state": stateOpen},
-		"The conversation is linked to "+m.Label()+". Later texts go to that matter.",
-		[]link{{Href: pagePath("/conversations/"+c.ID, v.Token), Text: "Open the conversation"}})
+	m, err := s.linkConversation(r.Context(), v, c, cv, matterID, contactID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if contactID == "" {
+		contactID = c.ContactID
+	}
+	filed, waiting, err := s.filingCounts(r.Context(), c.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	msg := "The conversation is linked to " + m.Label() + ". Later texts go to that matter."
+	switch {
+	case filed > zero && waiting == zero:
+		msg += " Its texts and pictures are filed on the matter as records."
+	case waiting > zero:
+		msg += " " + strconv.Itoa(filed) + " of its texts are filed on the matter as records; " + strconv.Itoa(waiting) + " aren't filed yet, and the conversation says why."
+	}
+	s.done(w, r, http.StatusOK, map[string]any{"id": c.ID, "matter_id": m.ID, "contact_id": contactID, "state": stateOpen, "texts_filed": filed, "texts_not_filed": waiting},
+		msg, []link{{Href: pagePath("/conversations/"+c.ID, v.Token), Text: "Open the conversation"}})
+}
+
+// filingCounts counts a conversation's texts filed as records and those still waiting.
+func (s *Server) filingCounts(ctx context.Context, convID string) (int, int, error) {
+	var filed, waiting int
+	err := s.c.DB.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE r.state='filed'),COUNT(*) FILTER (WHERE r.state='queued')
+		FROM record_files r JOIN messages m ON m.id=r.message_id WHERE m.conversation_id=$1 AND r.seq=0`, convID).Scan(&filed, &waiting)
+	return filed, waiting, err
 }
 
 func (s *Server) apiAssign(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -274,7 +325,12 @@ func (s *Server) setState(w http.ResponseWriter, r *http.Request, v viewer, stat
 	}
 	q := `UPDATE conversations SET state=$2,unread_count=CASE WHEN $2 IN ('done','not_client') THEN 0 ELSE unread_count END,updated_at=$3 WHERE id=$1`
 	if state == stateNotClient {
-		q = `UPDATE conversations SET state=$2,matter_id=NULL,linked_by='staff',unread_count=0,updated_at=$3 WHERE id=$1`
+		// A conversation on a matter stays there: its texts are records on that matter.
+		if c.MatterID != "" {
+			s.fail(w, r, conflict("kept_as_record", "This conversation is on a matter, and its texts are kept as records there, so it can't be marked not client business."))
+			return
+		}
+		q = `UPDATE conversations SET state=$2,linked_by='staff',unread_count=0,updated_at=$3 WHERE id=$1 AND matter_id IS NULL`
 	}
 	if state == stateOpen && c.MatterID == "" {
 		state = stateTriage
@@ -534,7 +590,7 @@ func (s *Server) apiConsent(w http.ResponseWriter, r *http.Request, v viewer) {
 	if err != nil {
 		msg += " Texting is turned off, so any held text stays held. Record consent again after an admin turns texting on to send it."
 	} else if released > zero {
-		msg += " " + strconv.Itoa(released) + " held text went out or is waiting for quiet hours to end."
+		msg += " " + strconv.Itoa(released) + " held text went out or is waiting to go."
 	}
 	links := []link{}
 	if in.ConversationID != "" {
@@ -575,7 +631,7 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 	}
 	a := s.access(v.Token)
 	seen := map[string]bool{}
-	list := []string{}
+	list := []held{}
 	for _, h := range all {
 		ok, known := seen[h.conv]
 		if !known {
@@ -589,28 +645,66 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 			seen[h.conv] = ok
 		}
 		if ok {
-			list = append(list, h.id)
+			list = append(list, h)
 		}
 	}
 	_, loc, err := s.firm(ctx)
 	if err != nil {
 		return zero, err
 	}
+	linked, err := s.providersLinked(ctx)
+	if err != nil {
+		return zero, err
+	}
+	// n counts only texts that went to a provider or now wait for a later pass: one
+	// moveQueued refused (failed for good) or found changed by another call is left out,
+	// and so is one the provider didn't take.
 	n := zero
-	for _, id := range list {
+	for _, h := range list {
+		id := h.id
 		until, quiet, err := quietUntil(values, s.now(), loc)
 		if err != nil {
 			return n, err
 		}
 		if quiet {
-			if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='scheduled',hold_reason='quiet_hours',send_at=$2,updated_at=$3 WHERE id=$1`, id, until, s.now()); err != nil {
+			res, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='scheduled',hold_reason='quiet_hours',send_at=$2,updated_at=$3 WHERE id=$1 AND status='held'`, id, until, s.now())
+			if err != nil {
 				return n, err
 			}
-		} else if _, err := s.deliver(ctx, id, v.Token); err != nil {
+			if rows, err := res.RowsAffected(); err != nil {
+				return n, err
+			} else if rows == int64(one) {
+				n++
+			}
+			continue
+		}
+		// A text whose conversation's provider is no longer linked goes from the firm's
+		// other number, as a reply would (moveQueued).
+		to, err := s.moveQueued(ctx, values, linked, id, h.conv, statusHeld, v.Token)
+		if err != nil {
+			return n, err
+		}
+		if to == "" {
+			// moveQueued leaves a text held when its move has to wait (the conversation on
+			// the firm's other number changed under it). The scheduled pass takes it from
+			// here, since consent is now on record.
+			res, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='scheduled',hold_reason='',send_at=$2,updated_at=$2 WHERE id=$1 AND status='held'`, id, s.now())
+			if err != nil {
+				return n, err
+			}
+			if rows, err := res.RowsAffected(); err != nil {
+				return n, err
+			} else if rows == int64(one) {
+				n++
+			}
+			continue
+		}
+		if _, err := s.deliver(ctx, to, v.Token); err != nil {
 			var ie *inputError
 			if !errors.As(err, &ie) {
 				return n, err
 			}
+			continue
 		}
 		n++
 	}
@@ -841,25 +935,6 @@ func (s *Server) apiSettingsSave(w http.ResponseWriter, r *http.Request, v viewe
 		[]link{{Href: pagePath("/admin", v.Token), Text: "Back to Texting admin"}})
 }
 
-// matterBeingDeleted lets a matter's texts go only once the core is deleting the matter,
-// since PRD 8.11 keeps message bodies until then. The admin reads the matter in their own
-// context first, so a wall they're outside keeps them out, and a matter they can read is
-// live. The pinned module kit has no matter status or event for a deletion, and a service
-// principal sits outside every wall (MODULE-KIT, core update 2d), so Texting's own read
-// answers not found for a walled matter just as it would for a deleted one and can't tell
-// them apart. Until the core reports deletions, a matter the admin can't read is refused
-// too, and the texts stay.
-func (s *Server) matterBeingDeleted(ctx context.Context, v viewer, matter string) error {
-	_, err := s.getMatter(ctx, v.Token, matter)
-	switch {
-	case err == nil:
-		return errMatterLive
-	case isRefused(err):
-		return errMatterUnknown
-	}
-	return err
-}
-
 // fileReadable reads the file, and its matter if it has one, with the admin's own
 // context, so an admin outside a matter's wall can't release that matter's pictures.
 func (s *Server) fileReadable(ctx context.Context, v viewer, fileID string) error {
@@ -884,13 +959,12 @@ func (s *Server) fileReadable(ctx context.Context, v viewer, fileID string) erro
 var (
 	errFileUnknown = &inputError{Status: http.StatusNotFound, Code: "not_found",
 		Msg: "That file isn't there, or you can't see it or its matter. Texting keeps its link to the file."}
-	errMatterLive    = conflict("matter_live", "Texting keeps a matter's texts until Togavsu deletes the matter. Release them once the matter is deleted.")
-	errMatterUnknown = &inputError{Status: http.StatusNotFound, Code: "not_found",
-		Msg: "Texting can't find that matter, so its texts stay. Togavsu doesn't yet tell modules which matters it has deleted."}
+	errMatterKept = conflict("kept_as_record", "Texting never releases a matter's texts. Texts on a matter are kept as records on it, whether the matter is open, closed, archived or deleted.")
 )
 
-// apiRelease drops Texting's links so the core can purge a file or delete a matter under
-// its retention rules. A matter release deletes its message bodies and pictures.
+// apiRelease drops Texting's link to a trashed file on a conversation that is on no
+// matter, so the core can purge it. A matter's texts, pictures and files are never
+// released: they are kept as records on the matter.
 func (s *Server) apiRelease(w http.ResponseWriter, r *http.Request, v viewer) {
 	var in struct {
 		FileID   string `json:"file_id"`
@@ -913,16 +987,7 @@ func (s *Server) apiRelease(w http.ResponseWriter, r *http.Request, v viewer) {
 		}
 		s.done(w, r, http.StatusOK, map[string]any{"released": n}, "Texting no longer holds that file.", nil)
 	case in.MatterID != "":
-		if err := s.matterBeingDeleted(r.Context(), v, in.MatterID); err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		n, err := s.releaseMatter(r.Context(), in.MatterID)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		s.done(w, r, http.StatusOK, map[string]any{"conversations": n}, "Texting no longer holds that matter's texts.", nil)
+		s.fail(w, r, errMatterKept)
 	default:
 		s.fail(w, r, unprocessable("Give a file_id or a matter_id to release."))
 	}

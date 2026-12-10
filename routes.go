@@ -20,15 +20,20 @@ func (s *Server) routes() []route {
 	rs := []route{
 		{Method: "GET", Path: "/{$}", Summary: "Texts inbox page", h: s.inboxPage},
 		{Method: "GET", Path: "/conversations/{id}", Summary: "Conversation thread page", h: s.threadPage},
+		{Method: "GET", Path: "/conversations/{id}/assign-matter", Summary: "Assign to matter page for a conversation on no matter", h: s.assignPage},
+		{Method: "GET", Path: "/conversations/{id}/delete", Summary: "Confirm deleting a text (message_id) or a whole conversation on no matter as spam", h: s.deletePage},
 		{Method: "GET", Path: "/matter", Summary: "Matter Texts tab", h: s.matterPage},
 		{Method: "GET", Path: "/contact-texts", Summary: "Contact phone row Texts panel", h: s.contactPage},
 		{Method: "GET", Path: "/widget/unread", Summary: "Unread texts widget", h: s.widgetPage},
 		{Method: "GET", Path: "/admin", Summary: "Texting admin page", Admin: true, h: s.adminPage},
 
 		{Method: "GET", Path: "/api/conversations", Summary: "List conversations (filter=all|mine|shared|triage|done), 200 at a time; pass next as cursor for the next page", h: s.apiConversations},
-		{Method: "GET", Path: "/api/conversations/{id}", Summary: "Read a conversation with its messages, consent and triage candidates", h: s.apiConversation},
+		{Method: "GET", Path: "/api/conversations/{id}", Summary: "Read a conversation with its messages, notes, consent and triage candidates", h: s.apiConversation},
 		{Method: "POST", Path: "/api/conversations/{id}/send", Summary: "Send a text on a conversation (body, file_ids, snippet_id, confirm_quiet, send_key)", h: s.apiSend},
-		{Method: "POST", Path: "/api/conversations/{id}/link", Summary: "Link a conversation to a contact and matter", h: s.apiLink},
+		{Method: "POST", Path: "/api/conversations/{id}/link", Summary: "Link a conversation to a contact and matter (matter_id, contact_id); same as assign-matter", h: s.apiLink},
+		{Method: "GET", Path: "/api/conversations/{id}/matter-choices", Summary: "Contacts and matters a conversation can be assigned to (contact_id, contact_q to search contacts, q to search matters)", h: s.apiMatterChoices},
+		{Method: "POST", Path: "/api/conversations/{id}/assign-matter", Summary: "Assign a conversation on no matter to a matter (matter_id, contact_id). Every text and picture on it is filed on the matter as a record, and the conversation can't move again", h: s.apiAssignMatter},
+		{Method: "POST", Path: "/api/conversations/{id}/delete", Summary: "Delete a text (message_id) or the whole conversation as spam, only while it is on no matter (confirm true, request_key)", h: s.apiDelete},
 		{Method: "POST", Path: "/api/conversations/{id}/assign", Summary: "Assign a conversation to a user (user_id, empty to clear)", h: s.apiAssign},
 		{Method: "POST", Path: "/api/conversations/{id}/done", Summary: "Mark a conversation done", h: s.apiDone},
 		{Method: "POST", Path: "/api/conversations/{id}/reopen", Summary: "Reopen a done conversation", h: s.apiReopen},
@@ -50,7 +55,7 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/api/usage", Summary: "Monthly message count and cost", Admin: true, h: s.apiUsage},
 		{Method: "GET", Path: "/api/settings", Summary: "Read texting settings with defaults and help", Admin: true, h: s.apiSettings},
 		{Method: "POST", Path: "/api/settings", Summary: "Save texting settings", Admin: true, h: s.apiSettingsSave},
-		{Method: "POST", Path: "/api/release", Summary: "Release Texting's links to a file (file_id) so the core can purge it. Release by matter_id is refused until the core tells modules a matter is being deleted", Admin: true, h: s.apiRelease},
+		{Method: "POST", Path: "/api/release", Summary: "Release Texting's link to a trashed file (file_id) on a conversation on no matter so the core can purge it. A matter's texts, pictures and files are kept as records: release by matter_id, or of a file a text on a matter holds, is always refused", Admin: true, h: s.apiRelease},
 	}
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)

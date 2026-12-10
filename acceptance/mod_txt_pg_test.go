@@ -621,23 +621,24 @@ func TestTextingOff(t *testing.T) {
 	}
 }
 
-// PRD 8.11: Release keeps a matter's texts while the matter is live. The pinned kit gives
-// no deletion signal, so a matter the core no longer finds keeps its texts too.
+// PRD 8.11 and item 1 of Patrick's December 9, 2026 direction: a matter's texts are never
+// released, whether the matter is live or the core no longer finds it. Updated from the
+// old release-by-matter test: that path is gone, so every release by matter is refused.
 func TestReleaseMatter(t *testing.T) {
 	k, w := setup(t)
 	k.received(providerA, "a-in-rel", averyNumber, "hello")
 	if r := k.do(coretest.Staff, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusForbidden {
 		t.Fatalf("staff release: %d", r.Code)
 	}
-	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusConflict {
-		t.Fatalf("live matter release: %d", r.Code)
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusConflict || !strings.Contains(r.Body, "kept_as_record") {
+		t.Fatalf("live matter release: %d %s", r.Code, r.Body)
 	}
 	k.future.goneMatter(w.Matter)
-	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusNotFound {
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusConflict || !strings.Contains(r.Body, "kept_as_record") {
 		t.Fatalf("release of a matter the core doesn't find: %d %s", r.Code, r.Body)
 	}
 	if k.count(`SELECT COUNT(*) FROM conversations WHERE matter_id=$1`, w.Matter) != 1 || k.count(`SELECT COUNT(*) FROM messages`) != 1 {
-		t.Fatal("the matter's texts were released with no deletion signal from the core")
+		t.Fatal("the matter's texts were released")
 	}
 }
 
@@ -648,7 +649,8 @@ func TestOpenAPIListsEveryAction(t *testing.T) {
 		Paths map[string]map[string]any `json:"paths"`
 	}
 	k.decode(k.want(k.do(coretest.Staff, "GET", "/api/openapi.json", nil), http.StatusOK), &doc)
-	for _, p := range []string{"/api/conversations", "/api/conversations/{id}/send", "/api/conversations/{id}/link", "/api/consent", "/api/settings", "/api/numbers/refresh", "/api/release", "/api/usage"} {
+	for _, p := range []string{"/api/conversations", "/api/conversations/{id}/send", "/api/conversations/{id}/link", "/api/consent", "/api/settings", "/api/numbers/refresh", "/api/release", "/api/usage",
+		"/api/conversations/{id}/matter-choices", "/api/conversations/{id}/assign-matter", "/api/conversations/{id}/delete"} {
 		if _, ok := doc.Paths[p]; !ok {
 			t.Errorf("openapi lacks %s", p)
 		}

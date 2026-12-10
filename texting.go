@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -67,6 +68,13 @@ type Config struct {
 type Server struct {
 	c    Config
 	tick sync.Mutex
+	// guardMu and guarded track the database guards (guards.go), added once per process.
+	guardMu sync.Mutex
+	guarded bool
+	// guardFailed is set while the last try to add the guards failed; the health check
+	// then reports the module unhealthy. It is read without guardMu, so /healthz never
+	// waits on a guard install or a database that hangs.
+	guardFailed atomic.Bool
 }
 
 // New returns the server.
@@ -93,7 +101,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	m.HandleFunc("POST /events", s.events)
 	m.HandleFunc("POST /contracts/sms/send", s.smsSend)
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
+	m.HandleFunc("GET /healthz", s.healthz)
 	m.HandleFunc("GET /static/{name}", s.static)
 	return m
 }
@@ -118,6 +126,11 @@ func (s *Server) Run(ctx context.Context) {
 func (s *Server) Tick(ctx context.Context) {
 	s.tick.Lock()
 	defer s.tick.Unlock()
+	err := s.ensureGuards(ctx)
+	if err != nil {
+		s.c.Log.Printf("texting: record guards: %v", err)
+	}
+	s.guardFailed.Store(err != nil)
 	for _, step := range []struct {
 		name string
 		fn   func(context.Context) error
@@ -126,10 +139,25 @@ func (s *Server) Tick(ctx context.Context) {
 		{"scheduled texts", s.sendDue},
 		{"reminders", s.runReminders},
 		{"pictures", s.expireMedia},
+		{"picture confirmations", s.confirmOwedMedia},
+		{"spam", s.deleteOldUnlinked},
+		{"records", s.fileDue},
+		{"daily", s.daily},
 		{"cleanup", s.pruneInbox},
 	} {
 		if err := step.fn(ctx); err != nil {
 			s.c.Log.Printf("texting: %s: %v", step.name, err)
 		}
 	}
+}
+
+// healthz answers ok, or 503 while the database guards that keep texts on a matter from
+// being deleted or changed couldn't be added (guards.go). The details are in the log.
+func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
+	if s.guardFailed.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "unhealthy: Texting couldn't add the database guards that keep texts on a matter from being deleted or changed; they are tried again on every pass")
+		return
+	}
+	_, _ = io.WriteString(w, "ok")
 }

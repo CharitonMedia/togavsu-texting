@@ -20,7 +20,7 @@ source text.
 ## How the core brokers a call
 
 These rules are what the core's broker does today (docs/contracts/README.md and docs/api/modules.md in the core
-repository). A contract below can't loosen them.
+repository). A contract below can't loosen them, except where the Exceptions list below names it.
 
 - **Scopes and links.** The consumer's manifest lists the contract under `consumes` and its admin-approved
   scopes include `contracts:call`. The provider's manifest lists it under `provides`, declares a path for each
@@ -83,17 +83,53 @@ repository). A contract below can't loosen them.
   context token, API key, signed URL or provider credential. The only credentials on the wire are the
   consumer's and provider's own bearers to the core, the core-made `X-Togavsu-Context-Token`, and the signature
   headers above; none of them is stored, logged or repeated in a body. Bytes move only as core files or through
-  a contract fetch operation.
+  a contract fetch operation. A signing link is no exception: sms.send.v1 sends it by `link_kind`, like an
+  invoice or plan link, and no body carries a DocuSeal signing address.
 - **Versioning.** A breaking change is a new name (`.v2`). Adding an optional field inside `input`, `result` or
   `data` is not breaking; a side ignores fields it doesn't know there.
 - **Test fixture.** Each module tests every contract it uses against a test fixture module built in its own test
   code from this folder and signed with the real broker signatures (`modulekit.SignWebhookSenderHeaders`,
   `coretest.ReadDelivery`); the fixture never ships.
 
-Where a contract below makes an exception to one of these rules, it says so and names the only field it covers.
+## Exceptions
+
+A contract makes an exception to these rules, or to the broker rules above, only where this list names it, and
+only for the field or rule named. The contract's own file repeats the exception and its limits.
+
+- **sms.provider.v1, No secrets in bodies:** each entry in send's `media` is a CORE-44 file share link, a signed
+  URL.
+- **sms.provider.v1, No secrets in bodies:** `carrier_record` in send's result and in message.received and
+  message.status carries the carrier's own body bytes (`payload_base64`) and its signature and time headers
+  (`headers`), kept as evidence of the delivery. Before the record is made, the provider replaces every CORE-44
+  share link and every carrier media address in the bytes with `[removed]` and lists each in `redacted`; the
+  signature is checked on the original bytes. A record never holds a credential, a signed URL, a share link or
+  a media address.
+- **sms.provider.v1, Request envelope:** once a provider has deleted a file, after media_filed or when its own
+  limit ran out, a replay of an earlier media call's `request_id` answers `expired` instead of the saved result.
+  This covers only the media operation, and only after deletion.
+- **sms.send.v1, Response envelope:** the `quiet_hours` error carries `message_id` and `send_at` beside `code`
+  and `message`.
+- **sms.send.v1, Shared error codes:** on a send with no context token, `not_allowed` refers to the calling
+  module's service principal rather than a viewer.
+- **payment.plans.v1, Scopes and links:** no module consumes the contract, so there's no consumer manifest and
+  no consumer-provider link. The module recorded on each plan, autopay and scheduled charge takes the link's
+  place, and the core's `payments.processor` setting names the module new ones go to.
+- **payment.plans.v1, Calls:** the core calls the provider directly, as the consumer, instead of forwarding a
+  module's call. It signs each call with the provider's webhook secret and its own signer, with
+  `X-Togavsu-Sender: core` and `X-Togavsu-Contract-Consumer: core`, and sends no `X-Togavsu-Context-Token`.
+- **payment.plans.v1, Events:** a pushed event goes to no module. The core accepts it only from the module
+  recorded on the plan or scheduled charge it names, while that module keeps its setup, records it itself in the
+  same request, and answers 204 once it's recorded (or for a repeat `event_id`).
+- **payment.plans.v1, No secrets in bodies:** `authorization_url` in the results of create_plan and
+  update_method, the address of the provider's own authorization page. No payment token, card number or bank
+  account number crosses this contract: the payer enters payment details only on that page, and the provider
+  reports the result in its events. Autopay's schedule_invoice names an earlier charge by `source_charge_id`, the
+  processor's own charge id, which is no token or payment method.
+
+## Contracts
 
 | Contract | Provider | Consumers | Cardinality |
 | --- | --- | --- | --- |
 | [sms.provider.v1](sms.provider.v1.md) | phone-zoom, texting-telnyx | texting | many providers per firm |
 | [sms.send.v1](sms.send.v1.md) | texting | any module (lawpay-docuseal in this batch) | one provider per firm |
-| [payment.plans.v1](payment.plans.v1.md) | a processor module used in place of built-in LawPay (none in this batch) | the core's payment plans and autopay | one provider per firm |
+| [payment.plans.v1](payment.plans.v1.md) | a processor module used in place of built-in LawPay (none in this batch) | the core's payment plans and invoice autopay | one provider per firm for new plans and autopay; each existing one stays with the module recorded on it |

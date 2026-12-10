@@ -1,0 +1,21 @@
+{{define "assign"}}{{template "head" .}}
+{{with .Conv}}<p>{{if .ContactName}}{{.ContactName}} · {{end}}{{.Display}} · texting from {{.NumberE164 | phone}}</p>{{end}}
+<p class="note">Assigning puts this conversation on the matter for good. Every text and picture on it is filed on the matter as a record, and none of them can be deleted after that.</p>
+{{$conv := .Conv.ID}}{{$ch := .Choices}}
+<h2>Pick the contact</h2>
+{{if $ch.Contacts}}<form method="get" action="{{prefix}}/conversations/{{$conv}}/assign-matter"><input type="hidden" name="context" value="{{.Viewer.Token}}">
+<label>Contact <select name="contact_id">{{range $ch.Contacts}}<option value="{{.ID}}"{{if and $ch.Contact (eq $ch.Contact.ID .ID)}} selected{{end}}>{{.Name}}{{if .HasNumber}} (has this number){{end}}</option>{{end}}</select></label>
+<button>Show their matters</button></form>{{else}}<p class="note">No contact has this number. Search for one below, or search for the matter.</p>{{end}}
+<form method="get" action="{{prefix}}/conversations/{{$conv}}/assign-matter"><input type="hidden" name="context" value="{{.Viewer.Token}}">
+<label>Find a contact <input name="contact_q" value="{{$ch.ContactQ}}"></label><button>Search contacts</button></form>
+{{with $ch.Contact}}<h2>Matters for {{.Name}}</h2>
+{{if $ch.Matters}}{{range $ch.Matters}}<form method="post" action="{{prefix}}/api/conversations/{{$conv}}/assign-matter">{{template "auth" $}}<input type="hidden" name="matter_id" value="{{.ID}}"><input type="hidden" name="contact_id" value="{{$ch.Contact.ID}}">
+<button>Assign to {{.Label}}</button> <span class="note">{{.Status}}</span></form>{{end}}
+{{else}}<p class="note">{{.Name}} isn't on any matter you can see.</p>{{end}}{{end}}
+<h2>Find a matter</h2>
+<form method="get" action="{{prefix}}/conversations/{{$conv}}/assign-matter"><input type="hidden" name="context" value="{{.Viewer.Token}}">{{with $ch.Contact}}<input type="hidden" name="contact_id" value="{{.ID}}">{{end}}
+<label>Matter name or number <input name="q" value="{{$ch.Query}}"></label><button>Search matters</button></form>
+{{if $ch.Query}}{{if $ch.Found}}{{range $ch.Found}}<form method="post" action="{{prefix}}/api/conversations/{{$conv}}/assign-matter">{{template "auth" $}}<input type="hidden" name="matter_id" value="{{.ID}}">{{with $ch.Contact}}<input type="hidden" name="contact_id" value="{{.ID}}">{{end}}
+<button>Assign to {{.Label}}</button> <span class="note">{{.Status}}</span></form>{{end}}
+{{else}}<p class="note">No matter you can see matches that.</p>{{end}}{{end}}
+{{template "foot" .}}{{end}}

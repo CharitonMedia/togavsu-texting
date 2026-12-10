@@ -21,6 +21,7 @@ func (s *Server) base(ctx context.Context, v viewer, title string) (pageData, er
 	d.TextingOff = !on(values, "texting_on")
 	d.NoProvider = len(linked) == zero
 	d.SecureNote = values["secure_warning_text"]
+	d.UnlinkedDays = values["unlinked_text_days"]
 	return d, nil
 }
 
@@ -85,6 +86,10 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	cv.Unread = zero
 	d.Conv = &cv
 	if d.Messages, err = s.messages(ctx, v.Token, c.ID); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if d.Moves, err = s.moves(ctx, c.ID); err != nil {
 		s.fail(w, r, err)
 		return
 	}

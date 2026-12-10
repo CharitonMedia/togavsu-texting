@@ -1,6 +1,10 @@
 package texting
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,5 +169,92 @@ func TestPRD132NoCursorWorkflow(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(".forgejo", "workflows", "lane.yml")); !os.IsNotExist(err) {
 		t.Error("the Cursor lane workflow is still here")
+	}
+}
+
+// A send that failed for a temporary reason is no_answer only when it may have reached
+// the provider: no answer came back, or a 5xx after the call was sent. The provider's own
+// refusal in its envelope and a 429 sent nothing.
+func TestMaybeSent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no answer at all", errors.New("connection reset"), true},
+		{"the core didn't answer", &apiError{Code: "core_unavailable", Status: http.StatusServiceUnavailable}, true},
+		{"a 502 after the call", &apiError{Code: "unavailable", Status: http.StatusBadGateway}, true},
+		{"an answer Texting can't read", &apiError{Code: "invalid_response", Status: http.StatusBadGateway}, true},
+		{"the provider refused as unavailable", &apiError{Code: "unavailable", Status: http.StatusServiceUnavailable, Answered: true}, false},
+		{"slow down", &apiError{Code: "unavailable", Status: http.StatusTooManyRequests}, false},
+	} {
+		if got := maybeSent(tc.err); got != tc.want {
+			t.Errorf("%s: maybeSent %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if !retryableFailure(statusFailed, codeNoAnswer, "", true) || neverReached(statusFailed, codeNoAnswer, "") || !mayHaveGone(statusFailed, codeNoAnswer, "") {
+		t.Error("a no_answer text goes again only through its own provider")
+	}
+	if retryableFailure(statusFailed, codeNoAnswer, "", false) {
+		t.Error("a no_answer text goes again after its provider may have forgotten the request")
+	}
+	if !retryableFailure(statusFailed, codeUnavailable, "", false) || !retryableFailure(statusFailed, codeShareLinkUnavailable, "", false) {
+		t.Error("a text that sent nothing can't go again after 7 days")
+	}
+	old := priorMsg{res: sendResult{Status: statusSending}}
+	if old.resend() || !old.stale() {
+		t.Error("a text stopped while being handed over more than 7 days ago is sent again")
+	}
+	old.fresh = true
+	if !old.resend() || old.stale() {
+		t.Error("a text stopped while being handed over isn't sent again within 7 days")
+	}
+	if !neverReached(statusFailed, codeUnavailable, "") || mayHaveGone(statusFailed, codeUnavailable, "") || !neverReached(statusFailed, codeShareLinkUnavailable, "") {
+		t.Error("an unavailable text never reached the provider")
+	}
+	if !mayHaveGone(statusSending, "", "") || neverReached(statusSending, "", "") {
+		t.Error("a text stopped while being handed over may have gone")
+	}
+	if answerLost(textFacts{Direction: "out", Status: statusFailed, ErrorCode: codeUnavailable}) || !answerLost(textFacts{Direction: "out", Status: statusFailed, ErrorCode: codeNoAnswer}) {
+		t.Error("only a no_answer text is filed as possibly sent")
+	}
+}
+
+// The core forwards a provider's answer whatever its status, and answers 409 conflict
+// itself, outside any envelope, when the provider didn't answer the forwarded call
+// (togavsu internal/modules/contracts.go, "provider did not answer"), as
+// application/problem+json. That is a send that may have gone: temporary and no_answer.
+// A provider's own refusal forwarded in its envelope still sent nothing.
+func TestProviderNoAnswerFromCore(t *testing.T) {
+	answer := func(status int, ctype, body string) error {
+		core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", ctype)
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer core.Close()
+		s := New(Config{Core: core.URL, Token: "synthetic-token-" + t.Name()})
+		return s.providerCall(context.Background(), "sms-fake-a", "send", "req-1", map[string]any{}, nil)
+	}
+	err := answer(http.StatusConflict, "application/problem+json", `{"code":"conflict","message":"provider did not answer"}`+"\n")
+	var ae *apiError
+	if !errors.As(err, &ae) || !ae.NoAnswer || !temporary(err) || !maybeSent(err) {
+		t.Fatalf("the core's 409 for a provider that didn't answer: %#v", err)
+	}
+	if strings.Contains(ae.Message, "provider did not answer") || ae.Status < http.StatusInternalServerError {
+		t.Fatalf("the core's own words or status reached the answer: %#v", ae)
+	}
+	// The only other 409 the core gives there, before anything is sent, is over-reported
+	// the same way.
+	if err := answer(http.StatusConflict, "application/problem+json", `{"code":"conflict","message":"module runtime is not available"}`); !maybeSent(err) {
+		t.Fatalf("module runtime not available: %#v", err)
+	}
+	err = answer(http.StatusOK, "application/json", `{"ok":false,"error":{"code":"unavailable","message":"busy"}}`)
+	if !temporary(err) || maybeSent(err) {
+		t.Fatalf("a provider's own unavailable refusal: %#v", err)
+	}
+	// Another 409 code (an Idempotency-Key reused with another body) isn't this one.
+	if err := answer(http.StatusConflict, "application/problem+json", `{"code":"idempotency_conflict","message":"key reused"}`); errors.As(err, &ae) && ae.NoAnswer {
+		t.Fatalf("idempotency_conflict read as no answer: %#v", err)
 	}
 }

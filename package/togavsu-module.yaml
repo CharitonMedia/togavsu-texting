@@ -46,7 +46,7 @@ permissions:
   - scope: firm:read
     reason: Use the firm's name and time zone in replies, reminders and quiet hours.
   - scope: contracts:call
-    reason: Call linked sms.provider.v1 providers to list numbers, send texts and fetch pictures.
+    reason: Call linked sms.provider.v1 providers to list numbers, send texts, fetch pictures and confirm each picture is saved.
   - scope: contracts:provide
     reason: Offer sms.send.v1 so other modules can text a client a link.
 widgets:
@@ -109,6 +109,10 @@ help:
         - STOP, STOPALL, UNSUBSCRIBE, CANCEL, END and QUIT opt a number out. START, UNSTOP and YES opt it back in. HELP sends the help reply.
         - With **Require consent** on, a staff text to a number with no consent waits until someone records how the client agreed.
         - Automated texts due in quiet hours wait until quiet hours end. A staff text in quiet hours asks you to confirm.
+        - Every text on a matter is filed in full on the matter as a record file, with its delivery history and the carrier's transmission record. Each text in a conversation shows **Filed on the matter** with a link, or **Not filed yet** and why.
+        - Texts on a matter can't be deleted, even when the matter is closed, archived or deleted, or the sender unsends the text.
+        - A conversation on no matter has an **Assign to matter** button. Pick the contact and one of their matters, or search for a matter. Its texts and pictures are then filed on that matter.
+        - Texts on no matter can be deleted as spam, one text or the whole conversation. Texts still on no matter 30 days after they arrived are deleted automatically; the setting **Days before texts on no matter are deleted as spam** changes the 30.
     - id: settings
       title: Texting settings
       keywords: [settings, quiet hours, reminders, consent]
@@ -117,7 +121,7 @@ help:
         Every setting is on the **Texting admin** tab with its default.
 
         - **Texting on** (off): nothing is sent or reminded until it's on.
-        - **Provider**: the linked provider that sends. Texts come in from every linked provider.
+        - **Provider**: the linked provider that sends. Texts come in from every linked provider. A reply in a conversation goes from that conversation's firm number while its provider is linked. Once that provider is unlinked, a reply goes through this provider instead, and the conversation with that client continues from this provider's number, on the same contact and matter. The earlier conversation shows a note that texts to the client now go from the new number.
         - **Require consent** (on) and **A client's first text counts as consent** (on).
         - **Stop, start and help replies**: what the firm texts back. {firm_name} is the firm's name.
         - **Quiet hours** (8:00 PM to 8:00 AM in the firm's time zone).
@@ -125,6 +129,8 @@ help:
         - **Invoice notice when sent** (off) and **invoice reminders** (on): offsets -3d, 0d and 7d from the due date.
         - **Payment plan notices** (on).
         - **Days to keep unmatched pictures** (30) and **attach only files shared with the client** (on).
+        - **Days before texts on no matter are deleted as spam** (30).
+        - **Hours to wait for a sent text's final status before filing it** (24).
         - **Secure warning text** and **days to keep raw provider deliveries** (30).
 
         Offsets are a number and a unit: d for days, h for hours, m for minutes. A minus sign means before the due date.
@@ -136,8 +142,13 @@ help:
         Every screen action is a JSON endpoint under `/m/texting/api/` with a context token from `POST /api/v1/modules/texting/context-tokens`. The OpenAPI document is at `/m/texting/api/openapi.json`.
 
         Reads: GET conversations, conversations/{id}, matters/{matter_id}/conversations, contacts/{contact_id}/conversations, consent, snippets, numbers, usage, settings and unread.
-        Actions: POST conversations/{id}/send, link, assign, done, not-client, new-contact, read; consent; snippets; numbers/refresh; numbers/{id}; settings; release.
+        Reads also: GET conversations/{id}/matter-choices, the contacts and matters a conversation on no matter can be assigned to.
+        Actions: POST conversations/{id}/send, link, assign-matter, assign, done, not-client, new-contact, read, delete; consent; snippets; numbers/refresh; numbers/{id}; settings; release.
+        Delete works only on a conversation on no matter and needs confirm true. Link and assign-matter file every text on the matter.
         An agent's send follows the same consent, opt-out and quiet hours rules as a person's.
+        A send on a conversation whose provider is no longer linked goes from the provider setting's number; the answer names the new conversation_id, moved_from_conversation_id and from_number, and GET conversations/{id} lists the earlier conversation's notes.
+        A repeat with the same send_key goes to the provider again only within 7 days of the first try when that try may have reached it; after that the answer is send_failed, saying the text may have been sent, and it isn't sent again.
+        A repeat of a text that may have reached the provider is refused, not held or queued, when the number opted out, has no consent, or an automated repeat comes in quiet hours; the text stays as it was.
 events:
   - calendar_event.created
   - calendar_event.updated
@@ -255,6 +266,14 @@ settings:
     label: Days to keep pictures on unmatched conversations
     type: int
     default: "30"
+  - key: unlinked_text_days
+    label: Days before texts on no matter are deleted as spam
+    type: int
+    default: "30"
+  - key: outbound_file_hours
+    label: Hours to wait for a sent text's final status before filing it
+    type: int
+    default: "24"
   - key: attach_only_shared_files
     label: Attach only files shared with the client
     type: bool

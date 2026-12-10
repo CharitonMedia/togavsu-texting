@@ -1,7 +1,4 @@
 pending:
-  - scope: files:share
-    core: CORE-44
-    reason: Outbound attachments go to the provider as share links, which need the files:share scope the core doesn't expose yet.
   - runtime: texting.attachment_share_links
     core: CORE-44
     reason: An attachment is sent as a CORE-44 share link from GET /api/v1/files/{id}/share-link, which the pinned core doesn't serve. Texts with no attachment send normally.
@@ -14,6 +11,6 @@ pending:
   - runtime: texting.phone_lookup
     core: CORE-43
     reason: The matcher finds contacts by number through the contacts list filter; CORE-43's lookup-phone endpoint replaces it once the core serves it.
-  - runtime: texting.matter_release
-    core: A core signal to modules that a matter is being deleted
-    reason: Release by matter waits on that signal. The pinned core has no matter deletion status, event or endpoint, so Texting refuses to release a matter's texts and keeps them.
+  - runtime: texting.upload_idempotency
+    core: core Idempotency-Key on file uploads
+    reason: The core doesn't yet replay POST /api/v1/files for a repeated Idempotency-Key, so after a lost upload answer Texting looks for its earlier copy by origin and sha256 before it files again.

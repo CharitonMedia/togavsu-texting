@@ -36,6 +36,12 @@ type futureCore struct {
 	faults []*fault
 	gone   map[string]bool
 	hidden map[string]bool
+	// decoys puts this many record files with other bytes at the top of every matter's
+	// file list (review_fixes5_pg_test.go), and decoyReads counts the version reads of them.
+	decoys, decoyReads int
+	// before runs a function once, before the next request for its method and path goes
+	// on to the core, as another process acting at that moment would.
+	before map[string]func()
 }
 
 // fault answers the next requests to one core path with an error. skip lets that many
@@ -44,6 +50,9 @@ type fault struct {
 	method, path string
 	skip, left   int
 	status       int
+	// lose passes the request to the core and then answers status anyway, as when the
+	// core did the work and the answer was lost on the way back.
+	lose bool
 }
 
 func newFutureCore(t *testing.T, coreURL string) *futureCore {
@@ -90,6 +99,14 @@ func (f *futureCore) failNext(method, path string, skip, n, status int) {
 	f.mu.Unlock()
 }
 
+// loseNext lets n requests for method and path reach the core, then answers each with
+// status as if the answer was lost.
+func (f *futureCore) loseNext(method, path string, n, status int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{method: method, path: path, left: n, status: status, lose: true})
+	f.mu.Unlock()
+}
+
 // goneMatter makes the core answer not found for the matter to everyone, the module's own
 // principal included, as it does for a matter it has deleted. The row stays in core.matters
 // because Texting's links hold it until the release.
@@ -120,6 +137,10 @@ func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
 			continue
 		}
 		ft.left--
+		if ft.lose {
+			rec := httptest.NewRecorder()
+			httputil.NewSingleHostReverseProxy(f.core).ServeHTTP(rec, r)
+		}
 		code := "unavailable"
 		if ft.status == http.StatusNotFound {
 			code = "not_found"
@@ -127,6 +148,9 @@ func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(ft.status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": "The test core refused this request."})
+		return true
+	}
+	if f.serveDecoys(w, r) {
 		return true
 	}
 	id, isMatter := strings.CutPrefix(r.URL.Path, "/api/v1/matters/")
@@ -139,7 +163,24 @@ func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// beforeNext runs fn once, before the next request for method and path reaches the core.
+func (f *futureCore) beforeNext(method, path string, fn func()) {
+	f.mu.Lock()
+	if f.before == nil {
+		f.before = map[string]func(){}
+	}
+	f.before[method+" "+path] = fn
+	f.mu.Unlock()
+}
+
 func (f *futureCore) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	fn := f.before[r.Method+" "+r.URL.Path]
+	delete(f.before, r.Method+" "+r.URL.Path)
+	f.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 	if f.injected(w, r) {
 		return
 	}

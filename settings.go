@@ -43,7 +43,9 @@ var settingHelp = map[string]string{
 	"plan_offered_text":         "{link} is the client portal's plan review address.",
 	"plan_failed_notice_on":     "Text the client the update link when a plan payment fails.",
 	"plan_failed_text":          "{link} is the client portal's payment method address.",
-	"unmatched_media_days":      "Pictures on a conversation that isn't linked to a matter are deleted after this many days.",
+	"unmatched_media_days":      "Pictures on a conversation that isn't linked to a matter are deleted after this many days. Pictures on a matter are never deleted.",
+	"unlinked_text_days":        "Texts and pictures still on no matter this many days after they arrived are deleted as spam. Texts on a matter are never deleted.",
+	"outbound_file_hours":       "A sent text is filed on its matter when the provider reports it delivered or failed, or after this many hours if no final status comes. A later status is filed as an update.",
 	"attach_only_shared_files":  "Only files shared with the client can be attached to a text.",
 	"secure_warning_text":       "Shown above every compose box.",
 	"inbox_keep_days":           "Raw provider deliveries are kept this many days after they're worked.",
@@ -203,11 +205,16 @@ func checkSettings(in map[string]string) error {
 			}
 		}
 	}
-	for _, k := range []string{"unmatched_media_days", "inbox_keep_days"} {
+	for _, k := range []string{"unmatched_media_days", "unlinked_text_days", "inbox_keep_days"} {
 		if v, ok := in[k]; ok {
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err != nil || n < one {
 				return unprocessable("Days must be a whole number of at least 1.")
 			}
+		}
+	}
+	if v, ok := in["outbound_file_hours"]; ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err != nil || n < one {
+			return unprocessable("Hours before a sent text is filed must be a whole number of at least 1.")
 		}
 	}
 	for _, k := range []string{"plan_offered_text", "plan_failed_text", "invoice_sent_text", "invoice_reminder_text"} {

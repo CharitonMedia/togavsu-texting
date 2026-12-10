@@ -178,6 +178,10 @@ func (s *Server) processInbox(ctx context.Context) error {
 			s.c.Log.Printf("texting: inbox %s: %v", id, err)
 		}
 	}
+	if len(pending) > zero {
+		// A new event is a sign the core may be back, so queued records get another try.
+		s.retryQueued(ctx, ten)
+	}
 	return nil
 }
 
@@ -265,6 +269,8 @@ func (s *Server) dispatch(ctx context.Context, it inboxItem) error {
 }
 
 // pruneInbox deletes worked deliveries after inbox_keep_days; event ids stay deduplicated.
+// Statuses kept for a send answer that never came, and the marks of conversations and texts
+// deleted as spam, go after the same number of days.
 func (s *Server) pruneInbox(ctx context.Context) error {
 	values, _, err := s.settings(withSettingsCache(ctx))
 	if err != nil {
@@ -274,7 +280,27 @@ func (s *Server) pruneInbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.c.DB.ExecContext(ctx, `DELETE FROM inbox WHERE state<>'pending' AND processed_at < $1`, s.now().AddDate(zero, zero, -days))
+	cutoff := s.now().AddDate(zero, zero, -days)
+	if _, err := s.c.DB.ExecContext(ctx, `DELETE FROM inbox WHERE state<>'pending' AND processed_at < $1`, cutoff); err != nil {
+		return err
+	}
+	// A status kept for a send answer that never came is let go after the same wait; the
+	// count is logged, never the status itself. A status that could belong to a sent text
+	// whose provider answer was lost (one from the same provider that came after that text
+	// was written) is kept while such a text exists: a status names only the provider's
+	// message id, which that text never got, so it can't be matched to it or ruled out.
+	res, err := s.c.DB.ExecContext(ctx, `WITH lost AS (SELECT m.provider,MIN(m.created_at) AS since FROM messages m WHERE `+lostAnswerSQL+` GROUP BY m.provider)
+		DELETE FROM early_statuses e WHERE e.created_at < $1 AND NOT EXISTS (SELECT 1 FROM lost l WHERE l.provider=e.provider AND l.since <= e.created_at)`, cutoff)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > int64(zero) {
+		s.c.Log.Printf("texting: let go of %d message.status deliveries whose text never had a send answer stored", n)
+	}
+	if _, err := s.c.DB.ExecContext(ctx, `DELETE FROM deleted_conversations WHERE deleted_at < $1`, cutoff); err != nil {
+		return err
+	}
+	_, err = s.c.DB.ExecContext(ctx, `DELETE FROM deleted_messages WHERE deleted_at < $1`, cutoff)
 	return err
 }
 

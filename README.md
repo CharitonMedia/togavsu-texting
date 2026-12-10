@@ -10,6 +10,67 @@ requirements. Provider contracts are in docs/contracts.
 
 Parts that wait on core changes are held in package/pending.yaml.
 
-Release by matter doesn't work yet. The core doesn't tell modules when a matter is
-being deleted, so Texting refuses to release a matter's texts and keeps them. Release
-by file works. See "Not working yet" in docs/SPEC.md.
+Texts on a matter are never deleted, even when the matter is closed, archived or
+deleted. Every text sent or received on a matter is filed in full on the matter as a
+record file, with its delivery history and every carrier record the provider passed on.
+Texts on no matter can be deleted as spam, and are deleted automatically
+unlinked_text_days (default 30) after they arrived. Each conversation on no matter has
+an Assign to matter button. Postgres triggers that Texting installs refuse any delete or
+change of a text on a matter, whatever runs the SQL. They still let a core matter merge
+move a conversation and its record files from the merged matter to the surviving one,
+since the texts stay on a matter and are never deleted; taking a conversation off its
+matter is refused. The section "Texts kept as records" in docs/SPEC.md has the
+design.
+
+Each picture a client texts in is fetched through the provider's media operation and
+saved in Texting (staged, then filed on the matter once there is one). Only after the
+bytes are saved does Texting call the provider's media_filed for that picture, so the
+provider can delete its own copy; until then the provider keeps it and answers every
+media call with the file. A failed media_filed is tried again on every processor pass
+until the provider answers ok, and never holds up filing. A provider built before
+media_filed existed doesn't offer it, so Texting counts those pictures as confirmed.
+
+A reply in a conversation goes from that conversation's firm number, through the
+provider that owns it, while that provider is linked. Once it is no longer linked, the
+reply goes through the provider the Provider setting picks, from that provider's number
+assigned to the sender (else a shared one). That opens or continues the conversation
+between the new firm number and the same client number, on the same contact and matter,
+and the earlier conversation's thread shows a note that texts to this client now go from
+the new number. When the client's conversation on the new number is already on a different
+matter, the reply is refused as filed_elsewhere, whoever sends it. A reply refused by any
+check (opt-out, consent, quiet hours, files) leaves no note and no link. A held or
+scheduled reply goes the same way when it goes. A repeat of a send that failed and sent
+nothing goes the same way too, after the same checks. A repeat of a send that may have
+reached the old provider (no answer came back, or it stopped while being handed over) is
+never sent from the new number, since that provider can't tell it apart from a new text:
+it answers send_failed, saying the text may have been sent, and is filed as such. With no
+linked provider to pick, the reply is refused as texting_off and nothing is sent.
+
+A send that failed for a temporary reason is stored as unavailable when it sent nothing
+(the provider refused it as unavailable, or a 429) and as no_answer when it may have
+reached the provider (no answer came back, or a 5xx after the call was sent). The core
+forwards a provider's own answer whatever its status, and answers 409 conflict itself,
+outside the contract's envelope, when the provider didn't answer the forwarded call; Texting
+reads that 409 as no answer too. Only no_answer texts are filed with the note that they may
+have been sent. A repeat of a no_answer text, or of one that stopped while being handed
+over, goes to the same provider only within 7 days of when the text was written, the time
+the contracts say a provider remembers a request. After that it isn't sent again: it
+answers send_failed, saying the text may have been sent. When the provider's answer to the
+first try arrives after a repeat marked the text no_answer, the text takes the answer and
+the no_answer code and note go.
+
+A repeat of a text that may have reached its provider is never cancelled, held or queued
+for the morning. When the number has opted out, has no consent on record, or an automated
+repeat comes in quiet hours, the repeat is refused (opted_out, no_consent or quiet_hours)
+and the text stays failed as no_answer, so it is filed once with the note that it may have
+been sent. A held or queued text is handed over later with no 7-day check and may move to
+the firm's other number, so a queued text that carries no_answer is set back to failed
+instead of going. Once the provider has given a text its message id, no later try hands it
+over again or marks it failed.
+
+A scheduled or held text whose move to the firm's other number finds that conversation
+changed under it (deleted as spam at that moment) waits for the next pass. Recording
+consent counts only the held texts that went to a provider or now wait to go.
+
+go.mod pins core main at e7b34b32, which has the core's record files, so record filing
+builds and runs without a local go.work.

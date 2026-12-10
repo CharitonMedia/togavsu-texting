@@ -164,29 +164,56 @@ func TestModTxt10FileReleaseNeedsFileAccess(t *testing.T) {
 		t.Fatalf("unknown file release: %d %s", r.Code, r.Body)
 	}
 
+	// Updated for item 1 of the December 9, 2026 direction: a file held by a text on a
+	// matter is kept as part of the record, so even an admin who can read it can't release
+	// it. Release still works for a file on a conversation on no matter.
 	other := k.openMatter("Sample v. Placeholder (appeal)", w.County)
 	openFile := k.file(other, "Appeal notice.pdf", true)
 	if _, err := k.mdb().Exec(`INSERT INTO media(id,created_at,updated_at,message_id,direction,file_id,state) VALUES('media-open',now(),now(),$1,'in',$2,'filed')`, msg, openFile); err != nil {
 		t.Fatal(err)
 	}
-	k.want(k.do(coretest.Admin, "POST", "/api/release", map[string]any{"file_id": openFile}), http.StatusOK)
-	if got := k.str(`SELECT COALESCE(file_id,'')||':'||state FROM media WHERE id='media-open'`); got != ":released" {
-		t.Fatalf("media after release: %s", got)
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"file_id": openFile}); r.Code != http.StatusConflict || !strings.Contains(r.Body, "kept_as_record") {
+		t.Fatalf("release of a file on a matter's text: %d %s", r.Code, r.Body)
+	}
+	if got := k.str(`SELECT COALESCE(file_id,'')||':'||state FROM media WHERE id='media-open'`); got != openFile+":filed" {
+		t.Fatalf("media after a refused release: %s", got)
+	}
+	k.received(providerA, "a-in-file-release-2", strangerNum, "Who is this")
+	spam := k.str(`SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.outside_e164=$1`, strangerNum)
+	looseFile := k.file(other, "Unclaimed photo.jpg", true)
+	if _, err := k.mdb().Exec(`INSERT INTO media(id,created_at,updated_at,message_id,direction,file_id,state) VALUES('media-loose',now(),now(),$1,'in',$2,'filed')`, spam, looseFile); err != nil {
+		t.Fatal(err)
+	}
+	k.want(k.do(coretest.Admin, "POST", "/api/release", map[string]any{"file_id": looseFile}), http.StatusOK)
+	if got := k.str(`SELECT COALESCE(file_id,'')||':'||state FROM media WHERE id='media-loose'`); got != ":released" {
+		t.Fatalf("media on no matter after release: %s", got)
 	}
 }
 
 // MOD-TXT-02 and PRD 8.4: a conversation marked not client business, with no matter,
-// opens again on the matter when a text is filed there, so it isn't hidden.
+// opens again on the matter when a text is filed there, so it isn't hidden. Updated for
+// item 1 of the December 9, 2026 direction: the number now belongs to a contact with no
+// matter, because a conversation already on a matter can't be marked not client business
+// (its texts are records there), which the test also checks.
 func TestModTxt02NotClientConversationOpensOnMatterSend(t *testing.T) {
 	k, w := setup(t)
-	k.received(providerA, "a-in-not-client", averyNumber, "Wrong number?")
-	conv := k.convFor(averyNumber)
+	k.received(providerA, "a-in-linked", averyNumber, "About my case")
+	if r := k.do(coretest.Staff, "POST", "/api/conversations/"+k.convFor(averyNumber)+"/not-client", map[string]any{}); r.Code != http.StatusConflict || !strings.Contains(r.Body, "kept_as_record") {
+		t.Fatalf("not-client on a conversation on a matter: %d %s", r.Code, r.Body)
+	}
+	if got := k.str(`SELECT state||':'||COALESCE(matter_id,'') FROM conversations WHERE id=$1`, k.convFor(averyNumber)); got != "open:"+w.Matter {
+		t.Fatalf("linked conversation after a refused not-client: %s", got)
+	}
+	riley2 := k.contact("Riley", "Placeholder", strangerNum)
+	k.received(providerA, "a-in-not-client", strangerNum, "Wrong number?")
+	conv := k.convFor(strangerNum)
 	k.want(k.do(coretest.Staff, "POST", "/api/conversations/"+conv+"/not-client", map[string]any{}), http.StatusOK)
 	if got := k.str(`SELECT state||':'||COALESCE(matter_id,'') FROM conversations WHERE id=$1`, conv); got != "not_client:" {
 		t.Fatalf("after not-client: %s", got)
 	}
-	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
-	k.want(k.do(coretest.Staff, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Following up on your case"}), http.StatusOK)
+	k.party(w.Matter, riley2, "opposing party")
+	k.want(k.consent(coretest.Staff, strangerNum), http.StatusOK)
+	k.want(k.do(coretest.Staff, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": riley2, "body": "Following up on your case"}), http.StatusOK)
 	if got := k.str(`SELECT state||':'||COALESCE(matter_id,'') FROM conversations WHERE id=$1`, conv); got != "open:"+w.Matter {
 		t.Fatalf("after a matter send: %s, want open on the matter", got)
 	}
@@ -225,9 +252,10 @@ func TestModTxt03HeldTextsStayHeldWhileTextingOff(t *testing.T) {
 	}
 }
 
-// PRD 8.11: release by matter is documented as not working until the core gives modules
-// a deletion signal, and it's listed as pending.
-func TestPRD811MatterReleaseDocumentedAsPending(t *testing.T) {
+// PRD 8.11, item 1: the docs say texts on a matter are kept as records and never
+// deleted, and nothing lists release by matter as pending any more. Replaces the test
+// that documented release by matter as waiting on a core signal.
+func TestPRD811TextsKeptAsRecordsDocumented(t *testing.T) {
 	read := func(p string) string {
 		b, err := os.ReadFile(filepath.Join("..", p))
 		if err != nil {
@@ -235,15 +263,21 @@ func TestPRD811MatterReleaseDocumentedAsPending(t *testing.T) {
 		}
 		return string(b)
 	}
-	if p := read("package/pending.yaml"); !strings.Contains(p, "runtime: texting.matter_release") {
-		t.Fatal("package/pending.yaml doesn't list matter release")
+	if p := read("package/pending.yaml"); strings.Contains(p, "matter_release") || strings.Contains(p, "scope: files:share") {
+		t.Fatal("package/pending.yaml still lists matter release or the files:share scope")
 	}
-	if !strings.Contains(read("docs/SPEC.md"), "Release by matter.") || !strings.Contains(read("README.md"), "Release by matter doesn't work yet") {
-		t.Fatal("SPEC.md or README doesn't say release by matter doesn't work yet")
+	spec := read("docs/SPEC.md")
+	for _, want := range []string{"**Texts on a matter are never deleted.**", "**Spam on no matter.**", "**Assign to matter.**", "**Every text is filed as a record file.**", "**When a text is filed.**", "**Filing never loses a text.**", "**No duplicates.**"} {
+		if !strings.Contains(spec, want) {
+			t.Fatalf("SPEC.md 8.11 lacks %s", want)
+		}
+	}
+	if strings.Contains(spec, "Release by matter.") || !strings.Contains(read("README.md"), "Texts on a matter are never deleted") {
+		t.Fatal("SPEC.md or README still describes release by matter")
 	}
 	routes := read("routes.go")
-	if strings.Contains(routes, "a matter (matter_id) the core is deleting") || !strings.Contains(routes, "Release by matter_id is refused") {
-		t.Fatal("the release route still describes matter release as working")
+	if !strings.Contains(routes, "release by matter_id, or of a file a text on a matter holds, is always refused") {
+		t.Fatal("the release route doesn't say release by matter is refused")
 	}
 }
 

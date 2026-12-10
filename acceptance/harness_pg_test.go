@@ -44,6 +44,9 @@ const (
 	firmNumberA  = "+15555550150"
 	firmNumberB  = "+15555550160"
 	averyHomeNum = "+15555550109"
+
+	// carrierSig is the fixture carrier's signature header value, which is kept as evidence.
+	carrierSig = "synthetic-carrier-signature-5c2e"
 )
 
 type kit struct {
@@ -172,11 +175,38 @@ type fakeProvider struct {
 	flaky  map[string]int // media refs that answer unavailable this many more times
 	next   int
 	// down makes this many more sends answer unavailable without sending. lost makes this
-	// many more sends go out but lose the answer, as a timeout after the provider took it.
+	// many more sends go out but lose the answer: the connection drops after the provider
+	// took the text, as a timeout or a crash does.
 	down, lost int
+	// drop makes this many more sends drop the connection before any answer, even a
+	// repeat of a request the provider remembers, as an answer lost on the way back does.
+	drop int
+	// gate, when set, holds the next send until the test releases it.
+	gate *sendGate
 	// answers holds each send's answer by request_id: a provider sends once per request_id
 	// and repeats the first answer (sms.provider.v1 and the shared request envelope rule).
 	answers map[string]map[string]any
+	// echo makes the send answer's carrier record keep the media links, as a faulty
+	// provider that forgot to remove them would.
+	echo bool
+	// filed lists every media_filed call's media_ref in order; filedDown makes this many
+	// more media_filed calls answer unavailable.
+	filed     []string
+	filedDown int
+}
+
+// Filed is every media_ref the provider was told is saved, in order.
+func (f *fakeProvider) Filed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.filed...)
+}
+
+// failFiled makes the next n media_filed calls answer unavailable.
+func (f *fakeProvider) failFiled(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filedDown = n
 }
 
 // failSends makes the next n sends answer unavailable and send nothing.
@@ -186,11 +216,60 @@ func (f *fakeProvider) failSends(n int) {
 	f.down = n
 }
 
-// loseAnswers makes the next n sends go out and answer unavailable.
+// loseAnswers makes the next n sends go out and then drop the connection, so the answer
+// is lost and the core answers with its own 409.
 func (f *fakeProvider) loseAnswers(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lost = n
+}
+
+// dropSends makes the next n sends drop the connection before any answer, a repeat of a
+// remembered request included; nothing new is sent.
+func (f *fakeProvider) dropSends(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.drop = n
+}
+
+// sendGate holds one send at the provider: entered gets a value once the send has
+// reached it, and the send goes on when release is closed.
+type sendGate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+// holdNextSend makes the next send wait at the provider until the gate's release is
+// closed.
+func (f *fakeProvider) holdNextSend() *sendGate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gate = &sendGate{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	return f.gate
+}
+
+func (f *fakeProvider) takeGate() *sendGate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g := f.gate
+	f.gate = nil
+	return g
+}
+
+// dropConnection closes the connection without any answer, as a provider that crashes
+// or times out after taking a request does.
+func dropConnection(t *testing.T, w http.ResponseWriter) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		t.Error("the fixture provider can't drop its connection")
+		return
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		t.Errorf("dropping the connection: %v", err)
+		return
+	}
+	_ = conn.Close()
 }
 
 func (f *fakeProvider) Sends() []sent {
@@ -201,7 +280,15 @@ func (f *fakeProvider) Sends() []sent {
 
 func (f *fakeProvider) numberID() string { return f.id + "-num-1" }
 
+// providerManifest declares the sms.provider.v1 operations. providerB is a provider
+// built before media_filed existed, so it doesn't declare it.
 func providerManifest(id string) []byte {
+	filed := `      - name: media_filed
+        path: /contracts/sms/media_filed
+`
+	if id == providerB {
+		filed = ""
+	}
 	return []byte(`# Fixture sms.provider.v1 provider for acceptance tests only.
 id: ` + id + `
 name: SMS fixture ` + id + `
@@ -229,7 +316,7 @@ provides:
         path: /contracts/sms/send
       - name: media
         path: /contracts/sms/media
-`)
+` + filed)
 }
 
 func (k *kit) installProvider(id string) *fakeProvider {
@@ -265,6 +352,12 @@ func (k *kit) installProvider(id string) *fakeProvider {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			if op == "send" {
+				if g := f.takeGate(); g != nil {
+					g.entered <- struct{}{}
+					<-g.release
+				}
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			switch op {
@@ -278,6 +371,11 @@ func (k *kit) installProvider(id string) *fakeProvider {
 					Media    []string `json:"media"`
 				}
 				_ = json.Unmarshal(env.Input, &in)
+				if f.drop > 0 {
+					f.drop--
+					dropConnection(k.t, w)
+					return
+				}
 				if prev, ok := f.answers[env.RequestID]; ok {
 					contractReply(w, prev, "")
 					return
@@ -289,11 +387,30 @@ func (k *kit) installProvider(id string) *fakeProvider {
 				}
 				f.sends = append(f.sends, sent{NumberID: in.NumberID, To: in.To, Body: in.Body, Media: in.Media})
 				f.next++
-				answer := map[string]any{"provider_message_id": fmt.Sprintf("%s-out-%d", id, f.next), "status": "queued"}
+				pmid := fmt.Sprintf("%s-out-%d", id, f.next)
+				// The carrier's answer echoes the media links, as Telnyx's does. As the contract
+				// says, the provider replaces each with [removed] before it makes the record and
+				// lists it in redacted; payload_sha256 is of the bytes as the carrier sent them.
+				original, _ := json.Marshal(map[string]any{"data": map[string]any{"id": pmid, "text": in.Body, "to": in.To, "media_urls": in.Media}})
+				removed := make([]string, len(in.Media))
+				paths := make([]string, len(in.Media))
+				for i := range in.Media {
+					removed[i] = "[removed]"
+					paths[i] = fmt.Sprintf("data.media_urls[%d]", i)
+				}
+				kept, _ := json.Marshal(map[string]any{"data": map[string]any{"id": pmid, "text": in.Body, "to": in.To, "media_urls": removed}})
+				if f.echo {
+					kept, paths = original, []string{}
+				}
+				answer := map[string]any{"provider_message_id": pmid, "status": "queued", "carrier_record": carrierRecordOf("api_response", false,
+					map[string]string{"content-type": "application/json", "x-request-id": "req-" + pmid}, original, kept, paths)}
 				f.answers[env.RequestID] = answer
 				if f.lost > 0 {
+					// The provider took the text, but the answer never made it back: the
+					// connection drops before any answer, so the real core answers Texting
+					// with its own 409 conflict, "provider did not answer".
 					f.lost--
-					contractReply(w, nil, "unavailable")
+					dropConnection(k.t, w)
 					return
 				}
 				contractReply(w, answer, "")
@@ -317,6 +434,18 @@ func (k *kit) installProvider(id string) *fakeProvider {
 					return
 				}
 				contractReply(w, map[string]any{"content_type": "image/jpeg", "bytes_base64": base64.StdEncoding.EncodeToString(data)}, "")
+			case "media_filed":
+				var in struct {
+					Ref string `json:"media_ref"`
+				}
+				_ = json.Unmarshal(env.Input, &in)
+				if f.filedDown > 0 {
+					f.filedDown--
+					contractReply(w, nil, "unavailable")
+					return
+				}
+				f.filed = append(f.filed, in.Ref)
+				contractReply(w, map[string]any{}, "")
 			default:
 				contractReply(w, nil, "unsupported")
 			}
@@ -383,8 +512,39 @@ func (k *kit) received(provider, msgID, from, body string, media ...string) {
 	k.push(provider, "message.received", uuid(), map[string]any{
 		"provider": provider, "provider_message_id": msgID, "provider_number_id": f.numberID(),
 		"from_e164": from, "to_e164": f.number, "body": body, "media_refs": media,
-		"received_at": time.Now().UTC().Format(time.RFC3339),
+		"received_at":    time.Now().UTC().Format(time.RFC3339),
+		"carrier_record": webhookRecord(map[string]any{"event_type": "message.received", "id": msgID, "from": from, "text": body}),
 	})
+}
+
+// webhookRecord is a carrier webhook as a provider passes it on: the carrier's own body
+// bytes, signed, with its signature and time headers, and nothing removed.
+func webhookRecord(payload any) map[string]any {
+	raw, _ := json.Marshal(payload)
+	return carrierRecordOf("webhook", true, map[string]string{"content-type": "application/json", "telnyx-signature-ed25519": carrierSig,
+		"telnyx-timestamp": fmt.Sprint(time.Now().Unix())}, raw, raw, []string{})
+}
+
+// carrierRecordOf builds a carrier record as sms.provider.v1 shapes it: original is the
+// body as the carrier sent it, kept the body after the provider removed the values at
+// redacted.
+func carrierRecordOf(source string, verified bool, headers map[string]string, original, kept []byte, redacted []string) map[string]any {
+	return map[string]any{
+		"source": source, "received_at": time.Now().UTC().Format(time.RFC3339), "signature_verified": verified,
+		"headers": headers, "payload_base64": base64.StdEncoding.EncodeToString(kept), "payload_sha256": sha(original), "redacted": redacted,
+	}
+}
+
+// status sends a message.status for a sent text, with a carrier record and status_at.
+func (k *kit) status(provider, providerMsgID, status string, extra map[string]any) {
+	k.t.Helper()
+	data := map[string]any{"provider_message_id": providerMsgID, "status": status,
+		"status_at": time.Now().UTC().Format(time.RFC3339), "error_code": nil, "error_text": nil, "cost": nil, "currency": nil,
+		"carrier_record": webhookRecord(map[string]any{"event_type": "message.finalized", "id": providerMsgID, "status": status})}
+	for key, v := range extra {
+		data[key] = v
+	}
+	k.push(provider, "message.status", uuid(), data)
 }
 
 func (k *kit) tick() {
