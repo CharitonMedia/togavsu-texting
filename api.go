@@ -666,8 +666,15 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 		if err != nil {
 			return n, err
 		}
+		// A text that may already have gone goes back to failed:no_answer and isn't
+		// counted, so quiet hours never reschedule it for a later hand-over.
+		if kept, err := s.keepQueuedMaybeSent(ctx, id, statusHeld); err != nil {
+			return n, err
+		} else if kept {
+			continue
+		}
 		if quiet {
-			res, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='scheduled',hold_reason='quiet_hours',send_at=$2,updated_at=$3 WHERE id=$1 AND status='held'`, id, until, s.now())
+			res, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='scheduled',hold_reason='quiet_hours',send_at=$2,updated_at=$3 WHERE id=$1 AND status='held' AND COALESCE(error_code,'')<>'no_answer'`, id, until, s.now())
 			if err != nil {
 				return n, err
 			}
@@ -699,7 +706,13 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 			}
 			continue
 		}
-		if _, err := s.deliver(ctx, to, v.Token); err != nil {
+		// moveQueued answers the text itself, still held, or its copy on the firm's other
+		// number, stored sending.
+		from := statusHeld
+		if to != id {
+			from = statusSending
+		}
+		if _, err := s.deliver(ctx, to, v.Token, from); err != nil {
 			var ie *inputError
 			if !errors.As(err, &ie) {
 				return n, err
