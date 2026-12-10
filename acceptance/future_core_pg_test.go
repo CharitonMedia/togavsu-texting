@@ -36,6 +36,9 @@ type futureCore struct {
 	faults []*fault
 	gone   map[string]bool
 	hidden map[string]bool
+	// decoys puts this many record files with other bytes at the top of every matter's
+	// file list (review_fixes5_pg_test.go), and decoyReads counts the version reads of them.
+	decoys, decoyReads int
 }
 
 // fault answers the next requests to one core path with an error. skip lets that many
@@ -142,6 +145,9 @@ func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(ft.status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": "The test core refused this request."})
+		return true
+	}
+	if f.serveDecoys(w, r) {
 		return true
 	}
 	id, isMatter := strings.CutPrefix(r.URL.Path, "/api/v1/matters/")

@@ -38,3 +38,33 @@ func TestHealthReportsGuardFailure(t *testing.T) {
 		t.Fatalf("after the guards failed: %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// The health check never waits on the guard install: with guardMu held (a guard install
+// stuck on a database that hangs), /healthz still answers at once from the last result.
+func TestHealthDoesNotWaitOnGuardInstall(t *testing.T) {
+	s := New(Config{Core: "http://127.0.0.1:1", HTTP: &http.Client{Timeout: time.Second}})
+	h := s.Handler()
+	s.guardMu.Lock()
+	defer s.guardMu.Unlock()
+	for _, failed := range []bool{false, true} {
+		s.guardFailed.Store(failed)
+		done := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			done <- rec.Code
+		}()
+		want := http.StatusOK
+		if failed {
+			want = http.StatusServiceUnavailable
+		}
+		select {
+		case code := <-done:
+			if code != want {
+				t.Fatalf("failed=%v: got %d, want %d", failed, code, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("failed=%v: /healthz waited on the guard install", failed)
+		}
+	}
+}

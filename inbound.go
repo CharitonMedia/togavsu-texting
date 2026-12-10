@@ -74,8 +74,9 @@ func (s *Server) fileInbound(ctx context.Context, conv, from, provider string, i
 	}
 	defer tx.Rollback()
 	var msgID string
-	err = tx.QueryRowContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,provider_message_id,status,sent_by,received_at,timeline_state,inbound_work)
-		VALUES($1,$2,$2,$3,'in',$4,'message',$5,$6,'received','contact',$7,'pending','pending') ON CONFLICT (provider,provider_message_id) DO NOTHING RETURNING id`,
+	err = tx.QueryRowContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,provider_message_id,status,sent_by,received_at,timeline_state,inbound_work,
+		firm_e164,firm_label)
+		VALUES($1,$2,$2,$3,'in',$4,'message',$5,$6,'received','contact',$7,'pending','pending',`+firmNumberCopy+`) ON CONFLICT (provider,provider_message_id) DO NOTHING RETURNING id`,
 		ids.New(), now, conv, in.Body, provider, in.ProviderMsgID, in.ReceivedAt).Scan(&msgID)
 	if errors.Is(err, sql.ErrNoRows) {
 		var work string

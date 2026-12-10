@@ -20,14 +20,18 @@ import (
 //     conversation is on a matter (a record file row always is);
 //   - changing a text's words or moving it to another conversation, and, once its
 //     conversation is on a matter, its direction, provider, times or who sent it
-//     (provider_message_id and sent_at may only be set where they were empty);
+//     (provider_message_id, sent_at and the copy of the firm number, firm_e164 and
+//     firm_label, may only be set where they were empty);
 //   - changing the firm number or the outside number of a conversation on a matter;
-//   - changing a carrier record's bytes, a status as received, or a record file's frozen
-//     content or its core file once set;
+//   - changing a carrier record's bytes or the status it came with, a status as received
+//     (with when it arrived, where from and its event id), or a record file's frozen
+//     content or its core file once set; a status's or carrier record's record file may
+//     only be set where it was empty, and a record file only goes from queued to filed;
 //   - letting go of a picture on a matter (expiring, releasing or emptying it before it
 //     is filed, or changing the core file it was filed as), or changing its bytes, type,
-//     name, size or text once saved; the only change to its bytes is the one Texting
-//     makes when it files the picture (staged to filed, with the core file set);
+//     name, size or text once saved; the only changes to its state are pending to staged,
+//     pending to failed and staged to filed, and the only change to its bytes is the one
+//     Texting makes when it files the picture (staged to filed, with the core file set);
 //   - emptying any of these tables while a conversation is on a matter.
 //
 // Deleting spam on a conversation with no matter, by hand or by the sweep, is untouched.
@@ -72,9 +76,11 @@ BEGIN
       OR NEW.sent_by IS DISTINCT FROM OLD.sent_by OR NEW.sent_by_user_id IS DISTINCT FROM OLD.sent_by_user_id
       OR NEW.sent_by_module IS DISTINCT FROM OLD.sent_by_module
       OR (NEW.provider_message_id IS DISTINCT FROM OLD.provider_message_id AND COALESCE(OLD.provider_message_id, '') <> '')
-      OR (NEW.sent_at IS DISTINCT FROM OLD.sent_at AND OLD.sent_at IS NOT NULL))
+      OR (NEW.sent_at IS DISTINCT FROM OLD.sent_at AND OLD.sent_at IS NOT NULL)
+      OR (NEW.firm_e164 IS DISTINCT FROM OLD.firm_e164 AND OLD.firm_e164 IS NOT NULL)
+      OR (NEW.firm_label IS DISTINCT FROM OLD.firm_label AND OLD.firm_label IS NOT NULL))
     AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = OLD.conversation_id AND c.matter_id IS NOT NULL) THEN
-    RAISE EXCEPTION 'texting: this text is on a matter, so who sent it, when, and how it went never change' USING ERRCODE = 'restrict_violation';
+    RAISE EXCEPTION 'texting: this text is on a matter, so who sent it, when, from which firm number, and how it went never change' USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
 END $$`,
@@ -89,17 +95,22 @@ END $$`,
 	`CREATE OR REPLACE FUNCTION texting_guard_frozen() RETURNS trigger LANGUAGE plpgsql SET search_path = {schema} AS $$
 BEGIN
   IF TG_TABLE_NAME = 'carrier_records' THEN
-    IF NEW.record IS DISTINCT FROM OLD.record OR NEW.message_id IS DISTINCT FROM OLD.message_id OR NEW.kind IS DISTINCT FROM OLD.kind THEN
+    IF NEW.record IS DISTINCT FROM OLD.record OR NEW.message_id IS DISTINCT FROM OLD.message_id OR NEW.kind IS DISTINCT FROM OLD.kind
+      OR NEW.status_event_id IS DISTINCT FROM OLD.status_event_id
+      OR (OLD.record_file_id IS NOT NULL AND NEW.record_file_id IS DISTINCT FROM OLD.record_file_id) THEN
       RAISE EXCEPTION 'texting: a carrier record is kept as the provider passed it on and never changes' USING ERRCODE = 'restrict_violation';
     END IF;
   ELSIF TG_TABLE_NAME = 'status_events' THEN
     IF NEW.message_id IS DISTINCT FROM OLD.message_id OR NEW.status IS DISTINCT FROM OLD.status OR NEW.status_at IS DISTINCT FROM OLD.status_at
       OR NEW.error_code IS DISTINCT FROM OLD.error_code OR NEW.error_text IS DISTINCT FROM OLD.error_text
-      OR NEW.cost IS DISTINCT FROM OLD.cost OR NEW.currency IS DISTINCT FROM OLD.currency THEN
+      OR NEW.cost IS DISTINCT FROM OLD.cost OR NEW.currency IS DISTINCT FROM OLD.currency
+      OR NEW.created_at IS DISTINCT FROM OLD.created_at OR NEW.source IS DISTINCT FROM OLD.source OR NEW.event_id IS DISTINCT FROM OLD.event_id
+      OR (OLD.record_file_id IS NOT NULL AND NEW.record_file_id IS DISTINCT FROM OLD.record_file_id) THEN
       RAISE EXCEPTION 'texting: a delivery status is kept as received and never changes' USING ERRCODE = 'restrict_violation';
     END IF;
   ELSIF TG_TABLE_NAME = 'media' THEN
-    IF ((NEW.state IN ('expired', 'released') AND NEW.state IS DISTINCT FROM OLD.state)
+    IF ((NEW.state IS DISTINCT FROM OLD.state
+         AND NOT ((OLD.state = 'pending' AND NEW.state IN ('staged', 'failed')) OR (OLD.state = 'staged' AND NEW.state = 'filed')))
         OR (OLD.staged IS NOT NULL AND NEW.staged IS NULL AND (NEW.state <> 'filed' OR OLD.state <> 'staged' OR NEW.file_id IS NULL))
         OR (OLD.staged IS NOT NULL AND NEW.staged IS NOT NULL AND NEW.staged IS DISTINCT FROM OLD.staged)
         OR (OLD.staged IS NULL AND NEW.staged IS NOT NULL AND OLD.state <> 'pending')
@@ -113,7 +124,8 @@ BEGIN
   ELSIF TG_TABLE_NAME = 'record_files' THEN
     IF NEW.message_id IS DISTINCT FROM OLD.message_id OR NEW.matter_id IS NULL
       OR (OLD.content IS NOT NULL AND (NEW.content IS DISTINCT FROM OLD.content OR NEW.name IS DISTINCT FROM OLD.name OR NEW.sha256 IS DISTINCT FROM OLD.sha256))
-      OR (OLD.file_id IS NOT NULL AND NEW.file_id IS DISTINCT FROM OLD.file_id) THEN
+      OR (OLD.file_id IS NOT NULL AND NEW.file_id IS DISTINCT FROM OLD.file_id)
+      OR (NEW.state IS DISTINCT FROM OLD.state AND NOT (OLD.state = 'queued' AND NEW.state = 'filed')) THEN
       RAISE EXCEPTION 'texting: a text''s record file is frozen once built and never changes' USING ERRCODE = 'restrict_violation';
     END IF;
   END IF;
@@ -165,6 +177,12 @@ func (s *Server) ensureGuards(ctx context.Context) error {
 		return errors.New("texting: no current schema for the record guards")
 	}
 	quoted := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
+	// Texts written before messages kept a copy of their firm number get it from numbers
+	// here, since a migration can't hold an UPDATE. The guards allow filling it where empty.
+	if _, err := tx.ExecContext(ctx, `UPDATE messages m SET firm_e164=COALESCE(m.firm_e164,n.e164),firm_label=COALESCE(m.firm_label,n.label) FROM conversations c JOIN numbers n ON n.id=c.number_id
+		WHERE c.id=m.conversation_id AND (m.firm_e164 IS NULL OR m.firm_label IS NULL)`); err != nil {
+		return err
+	}
 	stmts := append([]string{}, guardSQL...)
 	for _, t := range guardedTables {
 		stmts = append(stmts, `CREATE OR REPLACE TRIGGER texting_guard_truncate BEFORE TRUNCATE ON `+t+` FOR EACH STATEMENT EXECUTE FUNCTION texting_guard_truncate()`)

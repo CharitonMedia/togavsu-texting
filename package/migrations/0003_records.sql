@@ -11,6 +11,15 @@ ALTER TABLE messages ADD COLUMN sent_at timestamptz;
 -- one is stored as null, as the send answer is.
 ALTER TABLE messages ADD COLUMN share_link_marks jsonb NOT NULL DEFAULT '[]';
 
+-- The firm number a text went from or to, as it was when the text was written: its E.164
+-- and its label, copied from numbers. The record file names this copy, so a later change
+-- to the number (the provider's list, or an admin renaming it) never changes what a text's
+-- record says. A migration can't hold an UPDATE, so rows written before this column was
+-- added are filled from numbers when Texting adds its database guards (guards.go); the
+-- guards then keep both columns as set once the conversation is on a matter.
+ALTER TABLE messages ADD COLUMN firm_e164 text;
+ALTER TABLE messages ADD COLUMN firm_label text;
+
 -- One file filed on the matter: the text itself (seq 0) or a later status update (seq 1 on).
 -- content is frozen when it is first built, so a retry files the same bytes.
 CREATE TABLE record_files (
@@ -36,6 +45,10 @@ CREATE TABLE record_files (
   -- maybe_filed is true while a try to file it may have reached the core without its
   -- answer coming back; only then does the next try look for that earlier copy.
   maybe_filed boolean NOT NULL DEFAULT false,
+  -- scanned_files lists the core files the search for an earlier copy has already read
+  -- and found to hold other bytes. A record file never takes a new version, so each is
+  -- read once, and a search too long for one try goes on where it stopped.
+  scanned_files jsonb NOT NULL DEFAULT '[]',
   UNIQUE (message_id, seq),
   UNIQUE (file_id),
   CONSTRAINT record_files_kind CHECK (kind IN ('text', 'update')),
@@ -108,6 +121,8 @@ CREATE INDEX carrier_records_unfiled ON carrier_records (message_id) WHERE recor
 ALTER TABLE media ADD COLUMN file_attempts integer NOT NULL DEFAULT 0;
 -- As record_files.maybe_filed: a try may have reached the core without its answer.
 ALTER TABLE media ADD COLUMN maybe_filed boolean NOT NULL DEFAULT false;
+-- As record_files.scanned_files.
+ALTER TABLE media ADD COLUMN scanned_files jsonb NOT NULL DEFAULT '[]';
 
 -- Whether Texting still owes the provider its media_filed word for a picture: 'owed' once
 -- the bytes are saved in Texting, 'done' once the provider answered ok (or offers no

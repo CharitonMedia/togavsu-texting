@@ -240,7 +240,13 @@ func (s *Server) filePicture(ctx context.Context, tok, matter, id string) error 
 	fileID := ""
 	if tries > zero && maybeFiled {
 		// An earlier try may have reached the core before its answer was lost.
-		fileID, err = s.alreadyFiled(ctx, tok, matter, originReceived, hashOf(string(data)), name)
+		var complete bool
+		fileID, complete, err = s.findEarlier(ctx, conn, tableMedia, id, tok, matter, originReceived, hashOf(string(data)), name)
+		if err == nil && fileID == "" && !complete {
+			err = errStillLooking
+		}
+		// Once every candidate was read, an earlier copy is fileID, or there is none.
+		maybeFiled = err != nil
 	}
 	if err == nil && fileID == "" {
 		if _, err = conn.ExecContext(ctx, `UPDATE media SET maybe_filed=true WHERE id=$1`, id); err != nil {
@@ -248,8 +254,9 @@ func (s *Server) filePicture(ctx context.Context, tok, matter, id string) error 
 		}
 		fileID, err = s.publishRecord(ctx, tok, "media:"+id, matter, name, ct, originReceived, data)
 		if err != nil {
-			// Only a try whose answer may have been lost can have filed a copy.
-			_, _ = conn.ExecContext(ctx, `UPDATE media SET maybe_filed=$2 WHERE id=$1`, id, mayHaveFiled(err))
+			// Only a try whose answer may have been lost can have filed a copy. An earlier
+			// lost try still counts until a search has read every candidate.
+			_, _ = conn.ExecContext(ctx, `UPDATE media SET maybe_filed=$2 WHERE id=$1`, id, maybeFiled || mayHaveFiled(err))
 		}
 	}
 	if err != nil {

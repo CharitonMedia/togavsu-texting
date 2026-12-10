@@ -285,8 +285,12 @@ func (s *Server) pruneInbox(ctx context.Context) error {
 		return err
 	}
 	// A status kept for a send answer that never came is let go after the same wait; the
-	// count is logged, never the status itself.
-	res, err := s.c.DB.ExecContext(ctx, `DELETE FROM early_statuses WHERE created_at < $1`, cutoff)
+	// count is logged, never the status itself. A status that could belong to a sent text
+	// whose provider answer was lost (one from the same provider that came after that text
+	// was written) is kept while such a text exists: a status names only the provider's
+	// message id, which that text never got, so it can't be matched to it or ruled out.
+	res, err := s.c.DB.ExecContext(ctx, `WITH lost AS (SELECT m.provider,MIN(m.created_at) AS since FROM messages m WHERE `+lostAnswerSQL+` GROUP BY m.provider)
+		DELETE FROM early_statuses e WHERE e.created_at < $1 AND NOT EXISTS (SELECT 1 FROM lost l WHERE l.provider=e.provider AND l.since <= e.created_at)`, cutoff)
 	if err != nil {
 		return err
 	}

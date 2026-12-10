@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -71,8 +72,9 @@ type Server struct {
 	guardMu sync.Mutex
 	guarded bool
 	// guardFailed is set while the last try to add the guards failed; the health check
-	// then reports the module unhealthy.
-	guardFailed bool
+	// then reports the module unhealthy. It is read without guardMu, so /healthz never
+	// waits on a guard install or a database that hangs.
+	guardFailed atomic.Bool
 }
 
 // New returns the server.
@@ -128,9 +130,7 @@ func (s *Server) Tick(ctx context.Context) {
 	if err != nil {
 		s.c.Log.Printf("texting: record guards: %v", err)
 	}
-	s.guardMu.Lock()
-	s.guardFailed = err != nil
-	s.guardMu.Unlock()
+	s.guardFailed.Store(err != nil)
 	for _, step := range []struct {
 		name string
 		fn   func(context.Context) error
@@ -154,10 +154,7 @@ func (s *Server) Tick(ctx context.Context) {
 // healthz answers ok, or 503 while the database guards that keep texts on a matter from
 // being deleted or changed couldn't be added (guards.go). The details are in the log.
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
-	s.guardMu.Lock()
-	failed := s.guardFailed
-	s.guardMu.Unlock()
-	if failed {
+	if s.guardFailed.Load() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, "unhealthy: Texting couldn't add the database guards that keep texts on a matter from being deleted or changed; they are tried again on every pass")
 		return

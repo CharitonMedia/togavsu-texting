@@ -129,22 +129,45 @@ type textFacts struct {
 	Created                                                      time.Time
 	SentAt                                                       sql.NullTime
 	MatterID, ContactID, Outside, NumberE164, NumberLabel        string
+	ErrorCode                                                    string
 }
 
+// firmNumberCopy is the SQL for the two values firm_e164 and firm_label of a new text:
+// the conversation's firm number ($3 is the conversation id) as it is now. The record names
+// this copy, never the number as it reads later.
+const firmNumberCopy = `(SELECT n.e164 FROM conversations c JOIN numbers n ON n.id=c.number_id WHERE c.id=$3),
+		(SELECT n.label FROM conversations c JOIN numbers n ON n.id=c.number_id WHERE c.id=$3)`
+
+// loadFacts reads what a text's record says. The firm number is the copy taken when the
+// text was written; only a row written before that copy existed, and not yet filled by the
+// guard install, reads the number as it is now.
 func (s *Server) loadFacts(ctx context.Context, msgID string) (textFacts, error) {
 	var f textFacts
 	err := s.c.DB.QueryRowContext(ctx, `SELECT m.id,m.conversation_id,m.direction,m.body,m.status,m.provider,COALESCE(m.provider_message_id,''),m.sent_by,
 		COALESCE(m.sent_by_user_id,''),COALESCE(m.sent_by_module,''),COALESCE(m.received_at,''),m.created_at,m.sent_at,
-		COALESCE(c.matter_id,''),COALESCE(c.contact_id,''),c.outside_e164,n.e164,n.label
+		COALESCE(c.matter_id,''),COALESCE(c.contact_id,''),c.outside_e164,COALESCE(m.firm_e164,n.e164),COALESCE(m.firm_label,n.label),COALESCE(m.error_code,'')
 		FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN numbers n ON n.id=c.number_id WHERE m.id=$1`, msgID).
 		Scan(&f.ID, &f.ConvID, &f.Direction, &f.Body, &f.Status, &f.Provider, &f.ProviderMsgID, &f.SentBy, &f.SentByUser, &f.SentByModule,
-			&f.CarrierAt, &f.Created, &f.SentAt, &f.MatterID, &f.ContactID, &f.Outside, &f.NumberE164, &f.NumberLabel)
+			&f.CarrierAt, &f.Created, &f.SentAt, &f.MatterID, &f.ContactID, &f.Outside, &f.NumberE164, &f.NumberLabel, &f.ErrorCode)
 	return f, err
 }
+
+// answerLost says a sent text may have reached the provider though Texting never got the
+// provider's answer: the send failed as unavailable (no answer, or the provider or the
+// core failing on its side) and no provider message id was stored. Texting never sends
+// it again on its own; it is filed with a note that it may have been sent.
+func answerLost(f textFacts) bool {
+	return f.Direction == "out" && f.ProviderMsgID == "" && f.Status == statusFailed && f.ErrorCode == codeUnavailable
+}
+
+// lostAnswerSQL is answerLost for a messages row m.
+const lostAnswerSQL = `(m.direction='out' AND COALESCE(m.provider_message_id,'')='' AND m.status='failed' AND m.error_code='unavailable')`
 
 // due says whether a text on a matter is ready to file: a received text once its pictures
 // are fetched, a sent text once it has a final status or the wait in outbound_file_hours
 // is over. A text that never reached the provider (held, cancelled, refused) isn't filed.
+// A text whose provider answer was lost (answerLost) is filed once the wait is over, in
+// case a retry by the person who sent it gets the answer first.
 func (s *Server) due(ctx context.Context, f textFacts) (bool, error) {
 	if f.MatterID == "" {
 		return false, nil
@@ -154,10 +177,11 @@ func (s *Server) due(ctx context.Context, f textFacts) (bool, error) {
 		err := s.c.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM media WHERE message_id=$1 AND state='pending'`, f.ID).Scan(&pending)
 		return pending == zero, err
 	}
-	if f.ProviderMsgID == "" {
+	lost := answerLost(f)
+	if f.ProviderMsgID == "" && !lost {
 		return false, nil
 	}
-	if finalStatus(f.Status) {
+	if finalStatus(f.Status) && !lost {
 		return true, nil
 	}
 	hours, err := s.fileHours(ctx)
@@ -371,10 +395,17 @@ func (s *Server) attempt(ctx context.Context, tok string, f textFacts, recID str
 	fileID := ""
 	if attempts > zero && maybeFiled {
 		// An earlier try may have reached the core before its answer was lost.
-		if fileID, err = s.alreadyFiled(ctx, tok, matter, origin, sum, name); err != nil {
+		var complete bool
+		if fileID, complete, err = s.findEarlier(ctx, s.c.DB, tableRecordFiles, recID, tok, matter, origin, sum, name); err != nil {
 			s.recordFailed(ctx, recID, err)
 			return err
 		}
+		if fileID == "" && !complete {
+			s.recordFailed(ctx, recID, errStillLooking)
+			return errStillLooking
+		}
+		// Every candidate was read: an earlier copy is fileID, or there is none.
+		maybeFiled = false
 	}
 	if fileID == "" {
 		if _, err := s.c.DB.ExecContext(ctx, `UPDATE record_files SET maybe_filed=true WHERE id=$1`, recID); err != nil {
@@ -382,8 +413,9 @@ func (s *Server) attempt(ctx context.Context, tok string, f textFacts, recID str
 		}
 		if fileID, err = s.publishRecord(ctx, tok, "record:"+recID, matter, name, recordMediaType, origin, content); err != nil {
 			// Only a try whose answer may have been lost (no answer, or the core failed on
-			// its side) can have filed a copy, so only then does the next try look for one.
-			_, _ = s.c.DB.ExecContext(ctx, `UPDATE record_files SET maybe_filed=$2 WHERE id=$1`, recID, mayHaveFiled(err))
+			// its side) can have filed a copy. An earlier lost try still counts until a
+			// search has read every candidate, so the flag is cleared only then.
+			_, _ = s.c.DB.ExecContext(ctx, `UPDATE record_files SET maybe_filed=$2 WHERE id=$1`, recID, maybeFiled || mayHaveFiled(err))
 			s.recordFailed(ctx, recID, err)
 			return err
 		}
@@ -440,6 +472,8 @@ func filingReason(err error) string {
 	code := filingCode(err)
 	var ae *apiError
 	switch {
+	case errors.Is(err, errStillLooking):
+		return "An earlier try may have filed it without Togavsu's answer coming back, so Texting is checking the matter's files for that copy, a few at a time. It's filed once that check is done."
 	case code == "forbidden" || code == "not_found" || isRefused(err):
 		return "Togavsu didn't let Texting file it on the matter, which happens on a walled matter. It's filed when someone who works on the matter opens this conversation."
 	case code == "core_unavailable" || code == "unavailable" || (errors.As(err, &ae) && ae.Status >= http.StatusInternalServerError):
@@ -485,16 +519,53 @@ func (s *Server) publishRecord(ctx context.Context, tok, key, matter, name, medi
 	return pub.ID, nil
 }
 
+// errStillLooking is a try that read as many earlier copies as one try may without
+// finding one or reading them all, so it files nothing this time and goes on next time.
+var errStillLooking = errors.New("texting: still looking for an earlier copy")
+
+const (
+	tableRecordFiles = "record_files"
+	tableMedia       = "media"
+)
+
+// findEarlier is alreadyFiled for one queued record_files or media row (table is one of
+// the two constants above): it skips the core files that row's earlier searches already
+// read, and keeps the ones this search read. complete is true when every candidate has
+// been read, so no earlier copy exists unless fileID names it.
+func (s *Server) findEarlier(ctx context.Context, q dbExec, table, id, tok, matter, origin, sum, name string) (string, bool, error) {
+	var raw string
+	if err := q.QueryRowContext(ctx, `SELECT scanned_files::text FROM `+table+` WHERE id=$1`, id).Scan(&raw); err != nil {
+		return "", false, err
+	}
+	var done []string
+	if err := json.Unmarshal([]byte(raw), &done); err != nil {
+		return "", false, err
+	}
+	fileID, read, complete, err := s.alreadyFiled(ctx, tok, matter, origin, sum, name, done)
+	if len(read) > zero {
+		add, merr := json.Marshal(read)
+		if merr != nil {
+			return "", false, merr
+		}
+		if _, uerr := q.ExecContext(ctx, `UPDATE `+table+` SET scanned_files=scanned_files||$2::jsonb WHERE id=$1`, id, string(add)); uerr != nil && err == nil {
+			err = uerr
+		}
+	}
+	return fileID, complete, err
+}
+
 // alreadyFiled finds a record file an earlier try put on the matter: a record file with
 // the same origin and the same bytes (sha256) that isn't already Texting's for another text
 // or picture. It is asked only after a try whose answer may have been lost. It goes by the
 // bytes, never the name, so a copy someone renamed since is still found, but it reads the
 // versions of the copies named as the earlier try named them first, then the newest, and
-// at most alreadyFiledScan of them in one try.
-func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum, name string) (string, error) {
+// at most alreadyFiledScan of them in one try. It passes by the files in done (read by an
+// earlier search and found to hold other bytes; a record file never takes a new version),
+// and returns the ones it read without a match, and whether it read every candidate.
+func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum, name string, done []string) (string, []string, bool, error) {
 	rows, err := s.coreList(ctx, "/api/v1/files?matter_id="+url.QueryEscape(matter), tok)
 	if err != nil {
-		return "", err
+		return "", nil, false, err
 	}
 	type candidate struct {
 		ID        string `json:"id"`
@@ -503,13 +574,17 @@ func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum, nam
 		Origin    string `json:"origin"`
 		Record    bool   `json:"record"`
 	}
+	skip := map[string]bool{}
+	for _, d := range done {
+		skip[d] = true
+	}
 	list := []candidate{}
 	for _, raw := range rows {
 		var f candidate
 		if err := json.Unmarshal(raw, &f); err != nil {
-			return "", err
+			return "", nil, false, err
 		}
-		if f.Record && f.Origin == origin {
+		if f.Record && f.Origin == origin && !skip[f.ID] {
 			list = append(list, f)
 		}
 	}
@@ -519,34 +594,34 @@ func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum, nam
 		}
 		return list[i].CreatedAt > list[j].CreatedAt
 	})
-	read := zero
+	read := []string{}
 	for _, f := range list {
-		if read >= alreadyFiledScan {
-			break
-		}
 		var claimed int
 		if err := s.c.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM record_files WHERE file_id=$1)+(SELECT COUNT(*) FROM media WHERE file_id=$1)`, f.ID).Scan(&claimed); err != nil {
-			return "", err
+			return "", read, false, err
 		}
 		if claimed > zero {
 			continue
 		}
-		read++
+		if len(read) >= alreadyFiledScan {
+			return "", read, false, nil
+		}
 		var vs struct {
 			Data []struct {
 				SHA256 string `json:"sha256"`
 			} `json:"data"`
 		}
 		if err := s.call(ctx, http.MethodGet, "/api/v1/files/"+url.PathEscape(f.ID)+"/versions", tok, nil, &vs); err != nil {
-			return "", err
+			return "", read, false, err
 		}
 		for _, v := range vs.Data {
 			if v.SHA256 == sum {
-				return f.ID, nil
+				return f.ID, read, true, nil
 			}
 		}
+		read = append(read, f.ID)
 	}
-	return "", nil
+	return "", read, true, nil
 }
 
 // --- Record file content ---
@@ -698,6 +773,9 @@ func (s *Server) buildText(ctx context.Context, tok string, f textFacts, recID s
 	line("Provider module: ", f.Provider)
 	line("Provider message id: ", orNone(f.ProviderMsgID))
 	line("Texting message id: ", f.ID)
+	if answerLost(f) {
+		line("Note: this text may have been sent; the provider's answer was lost. Texting asked the provider to send it and no answer came back, so Texting can't tell whether it went out, and it didn't send it again on its own. There is no provider message id or delivery status for it here. A delivery status names only the provider's message id, so one the provider reports for this text can't be matched to it; Texting keeps those statuses, and any that join this text later are filed as status updates.")
+	}
 	line()
 	line("Message, exactly as ", map[bool]string{true: "received", false: "sent"}[f.Direction == "in"], ", between the two marker lines:")
 	line("=== start of message ===")
@@ -1060,7 +1138,8 @@ func (s *Server) fileDue(ctx context.Context) error {
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id
 		WHERE c.matter_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM record_files r WHERE r.message_id=m.id AND r.seq=0)
 		AND ((m.direction='in' AND NOT EXISTS (SELECT 1 FROM media md WHERE md.message_id=m.id AND md.state='pending'))
-		  OR (m.direction='out' AND m.provider_message_id IS NOT NULL AND (m.status IN ('delivered','failed','undelivered') OR COALESCE(m.sent_at,m.created_at) <= $1)))
+		  OR (m.direction='out' AND m.provider_message_id IS NOT NULL AND (m.status IN ('delivered','failed','undelivered') OR COALESCE(m.sent_at,m.created_at) <= $1))
+		  OR (`+lostAnswerSQL+` AND m.created_at <= $1))
 		ORDER BY m.created_at,m.id LIMIT $2`, s.now().Add(-time.Duration(hours)*oneHour), inboxBatch)
 	if err != nil {
 		return err

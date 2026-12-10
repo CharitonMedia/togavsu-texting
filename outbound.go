@@ -422,8 +422,9 @@ func (s *Server) insertOut(ctx context.Context, o outText, conv convRow, status,
 		return "", err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,status,hold_reason,send_at,sent_by,sent_by_user_id,sent_by_module,request_key,timeline_state)
-		VALUES($1,$2,$2,$3,'out',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending')`,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id,created_at,updated_at,conversation_id,direction,body,kind,provider,status,hold_reason,send_at,sent_by,sent_by_user_id,sent_by_module,request_key,timeline_state,
+		firm_e164,firm_label)
+		VALUES($1,$2,$2,$3,'out',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending',`+firmNumberCopy+`)`,
 		id, now, conv.ID, o.Body, kind, conv.Provider, status, hold, at, o.SentBy, nullable(o.UserID), nullable(o.Module), nullable(o.RequestKey)); err != nil {
 		return "", err
 	}
