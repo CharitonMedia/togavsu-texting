@@ -94,7 +94,7 @@ func (s *Server) fileInbound(ctx context.Context, conv, from, provider string, i
 		state=CASE WHEN state='done' THEN CASE WHEN matter_id IS NULL THEN 'triage' ELSE 'open' END ELSE state END WHERE id=$1`, conv, now); err != nil {
 		return "", err
 	}
-	if err := s.storeCarrier(ctx, tx, msgID, carrierReceived, "", "", in.CarrierRecord); err != nil {
+	if err := s.storeCarrier(ctx, tx, msgID, carrierReceived, "", in.CarrierRecord); err != nil {
 		return "", err
 	}
 	for _, ref := range in.MediaRefs {
@@ -377,7 +377,7 @@ func (s *Server) onStatus(ctx context.Context, it inboxItem) error {
 	if err != nil {
 		return err
 	}
-	if err := s.storeCarrier(ctx, tx, msgID, carrierStatus, evID, it.ID, in.CarrierRecord); err != nil {
+	if err := s.storeCarrier(ctx, tx, msgID, carrierStatus, evID, in.CarrierRecord); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

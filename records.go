@@ -11,7 +11,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -44,12 +43,7 @@ const (
 	recordMediaType = "text/plain; charset=utf-8"
 	originReceived  = "received"
 	originFirm      = "firm"
-
-	linkRemoved = "[file share link removed]"
 )
-
-// credentialHeaders never reach a stored carrier record, whatever a provider sends.
-var credentialHeaders = []string{"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key"}
 
 // finalStatus is a delivery status after which a text's status rarely changes.
 func finalStatus(st string) bool {
@@ -58,145 +52,28 @@ func finalStatus(st string) bool {
 
 // --- Carrier records ---
 
-// carrierRecord is one carrier record as sms.provider.v1 passes it on.
+// carrierRecord is the shape sms.provider.v1 gives a carrier record. It is read only to
+// show the record in a readable form; the record itself is stored and filed unchanged.
 type carrierRecord struct {
-	Source            string                     `json:"source"`
-	ReceivedAt        string                     `json:"received_at"`
-	Headers           map[string]json.RawMessage `json:"headers"`
-	PayloadBase64     string                     `json:"payload_base64"`
-	SignatureVerified bool                       `json:"signature_verified"`
+	Source            string            `json:"source"`
+	ReceivedAt        string            `json:"received_at"`
+	Headers           map[string]string `json:"headers"`
+	PayloadBase64     string            `json:"payload_base64"`
+	PayloadSHA256     string            `json:"payload_sha256"`
+	Redacted          []string          `json:"redacted"`
+	SignatureVerified bool              `json:"signature_verified"`
 }
-
-// storedCarrier is a carrier record ready for carrier_records.
-type storedCarrier struct {
-	source, receivedAt string
-	verified           bool
-	headers            map[string]string
-	payload            string
-	redacted           []string
-	linkCut            bool
-}
-
-var urlish = regexp.MustCompile(`https?(?::|%3[aA])(?:\\?/|%2[fF]){2}[^\s"'<>]+`)
 
 func hashOf(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
 
-// redactLinks replaces every share link in text whose hash is in hashes, in any of the
-// forms a carrier might repeat it: as sent, JSON-escaped or URL-encoded.
-func redactLinks(text string, hashes map[string]bool) (string, int) {
-	if len(hashes) == zero {
-		return text, zero
-	}
-	matches := urlish.FindAllStringIndex(text, -one)
-	n := zero
-	for i := len(matches) - one; i >= zero; i-- {
-		start, end := matches[i][zero], matches[i][one]
-		m := text[start:end]
-		for e := len(m); e > zero; e-- {
-			c := m[:e]
-			if linkHashed(c, hashes) {
-				text = text[:start] + linkRemoved + text[start+e:]
-				n++
-				break
-			}
-		}
-	}
-	return text, n
-}
-
-func linkHashed(c string, hashes map[string]bool) bool {
-	if hashes[hashOf(c)] {
-		return true
-	}
-	if strings.Contains(c, `\`) {
-		var un string
-		if json.Unmarshal([]byte(`"`+c+`"`), &un) == nil && hashes[hashOf(un)] {
-			return true
-		}
-	}
-	if strings.Contains(c, "%") {
-		if un, err := url.QueryUnescape(c); err == nil && hashes[hashOf(un)] {
-			return true
-		}
-	}
-	return false
-}
-
-// scrubCarrier keeps the record as given except for credential headers and share links,
-// which are taken out and named in redacted.
-func scrubCarrier(raw json.RawMessage, hashes map[string]bool) (*storedCarrier, error) {
-	if len(bytes.TrimSpace(raw)) == zero || string(bytes.TrimSpace(raw)) == "null" {
-		return nil, nil
-	}
-	var rec carrierRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		// A record not in the contract's shape is still kept, as the JSON the provider sent.
-		body, n := redactLinks(string(raw), hashes)
-		st := &storedCarrier{source: "unreadable", headers: map[string]string{}, payload: base64.StdEncoding.EncodeToString([]byte(body)),
-			redacted: []string{"The provider's carrier record wasn't in the contract's shape, so its JSON is kept here as the payload."}}
-		if n > zero {
-			st.redacted = append(st.redacted, "A file share link was taken out of the payload.")
-			st.linkCut = true
-		}
-		return st, nil
-	}
-	st := &storedCarrier{source: rec.Source, receivedAt: rec.ReceivedAt, verified: rec.SignatureVerified, headers: map[string]string{}, payload: rec.PayloadBase64}
-	names := make([]string, zero, len(rec.Headers))
-	for k := range rec.Headers {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	for _, k := range names {
-		v := rec.Headers[k]
-		if contains(credentialHeaders, strings.ToLower(k)) {
-			st.redacted = append(st.redacted, "The header "+strings.ToLower(k)+" was left out because it carries a credential.")
-			continue
-		}
-		var s string
-		if json.Unmarshal(v, &s) != nil {
-			s = string(v)
-		}
-		clean, n := redactLinks(s, hashes)
-		if n > zero {
-			st.redacted = append(st.redacted, "A file share link was taken out of the header "+k+".")
-			st.linkCut = true
-		}
-		st.headers[k] = clean
-	}
-	if body, err := base64.StdEncoding.DecodeString(rec.PayloadBase64); err == nil {
-		clean, n := redactLinks(string(body), hashes)
-		if n > zero {
-			st.payload = base64.StdEncoding.EncodeToString([]byte(clean))
-			st.redacted = append(st.redacted, "A file share link was taken out of the payload, so the carrier's signature no longer matches these bytes.")
-			st.linkCut = true
-		}
-	} else if clean, n := redactLinks(rec.PayloadBase64, hashes); n > zero {
-		st.payload = clean
-		st.redacted = append(st.redacted, "A file share link was taken out of the payload.")
-		st.linkCut = true
-	}
-	return st, nil
-}
-
-// linkHashes are the hashes of the share links a message was sent with.
-func linkHashes(ctx context.Context, q dbQuery, msgID string) (map[string]bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT sha256 FROM share_link_hashes WHERE message_id=$1`, msgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]bool{}
-	for rows.Next() {
-		var h string
-		if err := rows.Scan(&h); err != nil {
-			return nil, err
-		}
-		out[h] = true
-	}
-	return out, rows.Err()
+// isNull says whether a carrier_record is missing or null, which the contract treats
+// the same way.
+func isNull(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) == zero || string(t) == "null"
 }
 
 // dbQuery is a database handle or a transaction that can also read rows.
@@ -205,44 +82,17 @@ type dbQuery interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// storeCarrier keeps one carrier record for a message. Nothing is stored for null. When a
-// share link was taken out and the record came in a provider delivery (inboxID), the
-// cleaned record goes back to processOne, which puts it in the raw delivery it holds.
-func (s *Server) storeCarrier(ctx context.Context, q dbQuery, msgID, kind, statusEventID, inboxID string, raw json.RawMessage) error {
-	hashes, err := linkHashes(ctx, q, msgID)
-	if err != nil {
-		return err
+// storeCarrier keeps one carrier record for a message as the provider passed it
+// on. A missing or null record stores nothing, and the filed record says null. The
+// record's bytes never go to a log.
+func (s *Server) storeCarrier(ctx context.Context, q dbExec, msgID, kind, statusEventID string, raw json.RawMessage) error {
+	if isNull(raw) {
+		return nil
 	}
-	st, err := scrubCarrier(raw, hashes)
-	if err != nil || st == nil {
-		return err
-	}
-	headers, err := json.Marshal(st.headers)
-	if err != nil {
-		return err
-	}
-	_, err = q.ExecContext(ctx, `INSERT INTO carrier_records(id,created_at,message_id,status_event_id,kind,source,received_at,signature_verified,headers,payload_base64,redacted)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-		ids.New(), s.now(), msgID, nullable(statusEventID), kind, st.source, st.receivedAt, st.verified, headers, st.payload, strings.Join(st.redacted, "\n"))
-	if err != nil || !st.linkCut || inboxID == "" {
-		return err
-	}
-	clean, err := json.Marshal(map[string]any{"source": st.source, "received_at": st.receivedAt, "headers": st.headers,
-		"payload_base64": st.payload, "signature_verified": st.verified})
-	if err != nil {
-		return err
-	}
-	if h, ok := ctx.Value(cleanCarrierKey{}).(*cleanCarrier); ok {
-		h.json = string(clean)
-	}
-	return nil
+	_, err := q.ExecContext(ctx, `INSERT INTO carrier_records(id,created_at,message_id,status_event_id,kind,record) VALUES($1,$2,$3,$4,$5,$6)`,
+		ids.New(), s.now(), msgID, nullable(statusEventID), kind, string(bytes.TrimSpace(raw)))
+	return err
 }
-
-// cleanCarrierKey carries, from storeCarrier back to processOne, the cleaned carrier
-// record that replaces the raw one in the inbox row processOne holds locked.
-type cleanCarrierKey struct{}
-
-type cleanCarrier struct{ json string }
 
 // addStatus keeps one delivery status of a text in its history.
 func (s *Server) addStatus(ctx context.Context, q dbExec, msgID, source, eventID, status, statusAt string, errCode, errText, cost, currency *string) (string, error) {
@@ -523,7 +373,7 @@ func filingReason(err error) string {
 	switch {
 	case code == "forbidden" || code == "not_found" || isRefused(err):
 		return "Togavsu didn't let Texting file it on the matter, which happens on a walled matter. It's filed when someone who works on the matter opens this conversation."
-	case code == "core_unavailable" || (errors.As(err, &ae) && ae.Status >= http.StatusInternalServerError):
+	case code == "core_unavailable" || code == "unavailable" || (errors.As(err, &ae) && ae.Status >= http.StatusInternalServerError):
 		return "Togavsu didn't answer. Texting tries again with the next text or status, and once a day."
 	case code != "" && code != "error":
 		return "Togavsu refused the file (" + code + "). Texting tries again with the next text or status, and once a day."
@@ -886,6 +736,16 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 			}
 		}
 	}
+	carriers, err := heldCarriers(ctx, tx, recID)
+	if err != nil {
+		return err
+	}
+	byEvent := map[string]int{}
+	for i, c := range carriers {
+		if c.event != "" {
+			byEvent[c.event] = i + one
+		}
+	}
 	line := func(parts ...string) { b.WriteString(strings.Join(parts, "") + "\n") }
 	line()
 	line("Delivery status history", since)
@@ -894,7 +754,6 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 	if err != nil {
 		return err
 	}
-	order := map[string]int{}
 	n := zero
 	for statuses.Next() {
 		var id, src, st, at, code, text, cost, cur string
@@ -904,8 +763,7 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 			return err
 		}
 		n++
-		order[id] = n
-		from := "from a status event from the provider"
+		from := "from a message.status event from the provider"
 		if src == statusFromSend {
 			from = "from the provider's answer to the send"
 		}
@@ -913,8 +771,12 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 		if cost != "" {
 			costText = trimCost(cost) + " " + orNone(cur)
 		}
+		carrier := "null (the provider passed on none)"
+		if k, ok := byEvent[id]; ok {
+			carrier = "carrier record " + itoa(k) + " below"
+		}
 		line(itoa(n), ". ", st, ", status_at ", at, " (", from, ", reached Texting ", stamp(arrived, time.UTC), "). Error code: ", orNone(code),
-			". Error text: ", orNone(text), ". Cost: ", costText, ".")
+			". Error text: ", orNone(text), ". Cost: ", costText, ". Carrier record: ", carrier, ".")
 	}
 	statuses.Close()
 	if n == zero {
@@ -927,73 +789,22 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 	}
 	line()
 	line("Transmission record", since)
-	line("Each carrier record below is copied as the provider passed it on. Credentials and file share links are never kept; where one was taken out, the record says so.")
-	recs, err := tx.QueryContext(ctx, `SELECT kind,COALESCE(status_event_id,''),source,received_at,signature_verified,headers::text,payload_base64,redacted
-		FROM carrier_records WHERE record_file_id=$1 ORDER BY created_at,id`, recID)
-	if err != nil {
-		return err
-	}
-	k := zero
-	for recs.Next() {
-		var kind, ev, src, at, headers, payload, redacted string
-		var verified bool
-		if err := recs.Scan(&kind, &ev, &src, &at, &verified, &headers, &payload, &redacted); err != nil {
-			recs.Close()
-			return err
+	line("Each carrier record below is copied as the provider passed it on, with every value unchanged. Before making a record the provider replaces every file share link and carrier media address in the carrier's bytes with [removed] and lists each one under redacted. It checks the carrier's signature on the original bytes, and payload_sha256 is the SHA-256 of those original bytes.")
+	if f.Direction == "in" && since == "" {
+		got := false
+		for _, c := range carriers {
+			got = got || c.kind == carrierReceived
 		}
-		k++
+		if !got {
+			line()
+			line("Carrier record with the received text: null (the provider passed on none).")
+		}
+	}
+	for i, c := range carriers {
 		line()
-		what := "with the received text"
-		switch kind {
-		case carrierSend:
-			what = "with the provider's answer to the send"
-		case carrierStatus:
-			what = "with a status event"
-			if i, ok := order[ev]; ok {
-				what = "with status " + itoa(i) + " above"
-			}
-		}
-		line("Carrier record ", itoa(k), " (", what, ")")
-		line("Source: ", src)
-		line("Received at: ", orNone(at))
-		line("Signature verified: ", map[bool]string{true: "yes", false: "no"}[verified])
-		hs := map[string]string{}
-		_ = json.Unmarshal([]byte(headers), &hs)
-		keys := make([]string, zero, len(hs))
-		for h := range hs {
-			keys = append(keys, h)
-		}
-		sort.Strings(keys)
-		if len(keys) == zero {
-			line("Headers: none")
-		} else {
-			line("Headers:")
-		}
-		for _, h := range keys {
-			line("  ", h, ": ", hs[h])
-		}
-		body, err := base64.StdEncoding.DecodeString(payload)
-		if err == nil && utf8.Valid(body) {
-			line("Payload, decoded as UTF-8 (", itoa(len(body)), " bytes), between the two marker lines:")
-			line("=== start of payload ===")
-			b.Write(body)
-			if len(body) == zero || body[len(body)-one] != '\n' {
-				b.WriteString("\n")
-			}
-		} else {
-			line("Payload, base64 exactly as given (it isn't valid UTF-8 text), between the two marker lines:")
-			line("=== start of payload ===")
-			line(payload)
-		}
-		line("=== end of payload ===")
-		for _, r := range strings.Split(redacted, "\n") {
-			if r != "" {
-				line("Taken out before filing: ", r)
-			}
-		}
+		writeCarrier(b, i+one, c)
 	}
-	recs.Close()
-	if k == zero {
+	if len(carriers) == zero && !(f.Direction == "in" && since == "") {
 		line()
 		line("The provider passed on no carrier record", since, ".")
 	}
@@ -1003,6 +814,102 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 		return err
 	}
 	return tx.Commit()
+}
+
+// heldCarrier is one stored carrier record that goes in a record file.
+type heldCarrier struct {
+	kind, event, raw string
+}
+
+func heldCarriers(ctx context.Context, q dbQuery, recID string) ([]heldCarrier, error) {
+	rows, err := q.QueryContext(ctx, `SELECT kind,COALESCE(status_event_id,''),record FROM carrier_records WHERE record_file_id=$1 ORDER BY created_at,id`, recID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []heldCarrier{}
+	for rows.Next() {
+		var c heldCarrier
+		if err := rows.Scan(&c.kind, &c.event, &c.raw); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// writeCarrier writes one carrier record: a readable account of its fields, then the
+// record itself as the provider passed it on, every value unchanged.
+func writeCarrier(b *strings.Builder, k int, c heldCarrier) {
+	line := func(parts ...string) { b.WriteString(strings.Join(parts, "") + "\n") }
+	what := "with the received text"
+	switch c.kind {
+	case carrierSend:
+		what = "with the provider's answer to the send"
+	case carrierStatus:
+		what = "with a message.status event"
+	}
+	line("Carrier record ", itoa(k), " (", what, ")")
+	var rec carrierRecord
+	if err := json.Unmarshal([]byte(c.raw), &rec); err != nil {
+		line("This record isn't in the shape sms.provider.v1 gives, so it is shown only as the provider passed it on, below.")
+	} else {
+		line("Source: ", orNone(rec.Source))
+		line("Received by the provider at: ", orNone(rec.ReceivedAt))
+		line("Carrier signature verified by the provider on the original bytes: ", map[bool]string{true: "yes", false: "no"}[rec.SignatureVerified])
+		line("SHA-256 of the original bytes (payload_sha256): ", orNone(rec.PayloadSHA256))
+		if len(rec.Redacted) == zero {
+			line("Values the provider removed (redacted): none")
+		} else {
+			line("Values the provider removed (redacted), each replaced with [removed]:")
+			for _, r := range rec.Redacted {
+				line("  ", r)
+			}
+		}
+		keys := make([]string, zero, len(rec.Headers))
+		for h := range rec.Headers {
+			keys = append(keys, h)
+		}
+		sort.Strings(keys)
+		if len(keys) == zero {
+			line("Headers: none")
+		} else {
+			line("Headers:")
+		}
+		for _, h := range keys {
+			line("  ", h, ": ", rec.Headers[h])
+		}
+		body, err := base64.StdEncoding.DecodeString(rec.PayloadBase64)
+		switch {
+		case err != nil:
+			line("Payload: payload_base64 isn't valid base64; it is in the record below as given.")
+		default:
+			sum := hashOf(string(body))
+			match := "it doesn't match payload_sha256"
+			switch {
+			case strings.EqualFold(sum, rec.PayloadSHA256):
+				match = "it matches payload_sha256, so these are the carrier's bytes exactly"
+			case len(rec.Redacted) > zero:
+				match = "it differs from payload_sha256 because of the values the provider removed, listed above"
+			}
+			line("SHA-256 of the stored payload: ", sum, "; ", match, ".")
+			if utf8.Valid(body) {
+				line("Payload, decoded as UTF-8 (", itoa(len(body)), " bytes), between the two marker lines:")
+				line("=== start of payload ===")
+				b.Write(body)
+				if len(body) == zero || body[len(body)-one] != '\n' {
+					b.WriteString("\n")
+				}
+				line("=== end of payload ===")
+			} else {
+				line("The payload isn't UTF-8 text; its base64 is in the record below.")
+			}
+		}
+	}
+	line("The carrier record as the provider passed it on, every value unchanged (JSON; the order of its keys and its spacing may differ), between the two marker lines:")
+	line("=== start of carrier record ===")
+	line(c.raw)
+	line("=== end of carrier record ===")
 }
 
 // --- Filing passes ---
@@ -1098,25 +1005,26 @@ func (s *Server) retryQueued(ctx context.Context, limit int) {
 
 // --- Once a day ---
 
-// daily runs once a day: texts still on no matter after unlinked_text_days are deleted
-// as spam, and every record that isn't filed yet is tried again.
+// daily runs once a firm calendar day: every record that isn't filed yet is tried again.
+// A clock set back runs it again.
 func (s *Server) daily(ctx context.Context) error {
+	_, loc, err := s.firm(ctx)
+	if err != nil {
+		return err
+	}
 	now := s.now()
+	today := time.Date(now.In(loc).Year(), now.In(loc).Month(), now.In(loc).Day(), zero, zero, zero, zero, loc)
 	var name string
-	err := s.c.DB.QueryRowContext(ctx, `INSERT INTO job_runs(name,last_run_at) VALUES('daily',$1)
-		ON CONFLICT (name) DO UPDATE SET last_run_at=EXCLUDED.last_run_at WHERE job_runs.last_run_at <= $2 OR job_runs.last_run_at > $1 RETURNING name`,
-		now, now.Add(-oneDay)).Scan(&name)
+	err = s.c.DB.QueryRowContext(ctx, `INSERT INTO job_runs(name,last_run_at) VALUES('daily',$1)
+		ON CONFLICT (name) DO UPDATE SET last_run_at=EXCLUDED.last_run_at WHERE job_runs.last_run_at < $2 OR job_runs.last_run_at > $1 RETURNING name`,
+		now, today).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	ctx = withSettingsCache(ctx)
-	if err := s.deleteOldUnlinked(ctx); err != nil {
-		s.c.Log.Printf("texting: unlinked text cleanup: %v", err)
-	}
-	s.retryQueued(ctx, zero)
+	s.retryQueued(withSettingsCache(ctx), zero)
 	return nil
 }
 
@@ -1205,7 +1113,6 @@ func (s *Server) purgeMessages(ctx context.Context, tx *sql.Tx, msgs []string) e
 		`UPDATE reminder_schedule SET message_id=NULL WHERE message_id = ANY($1)`,
 		`DELETE FROM carrier_records WHERE message_id = ANY($1)`,
 		`DELETE FROM status_events WHERE message_id = ANY($1)`,
-		`DELETE FROM share_link_hashes WHERE message_id = ANY($1)`,
 		`DELETE FROM media WHERE message_id = ANY($1)`,
 		`DELETE FROM messages WHERE id = ANY($1)`,
 	} {
@@ -1217,9 +1124,10 @@ func (s *Server) purgeMessages(ctx context.Context, tx *sql.Tx, msgs []string) e
 }
 
 // deleteOldUnlinked deletes texts on a conversation still on no matter
-// unlinked_text_days after they arrived, and conversations left with no texts.
+// unlinked_text_days after they arrived, and conversations left with no texts. It runs
+// on every pass of the processor, so a text goes within minutes of its day.
 func (s *Server) deleteOldUnlinked(ctx context.Context) error {
-	values, _, err := s.settings(ctx)
+	values, _, err := s.settings(withSettingsCache(ctx))
 	if err != nil {
 		return err
 	}

@@ -126,6 +126,7 @@ func (s *Server) Tick(ctx context.Context) {
 		{"scheduled texts", s.sendDue},
 		{"reminders", s.runReminders},
 		{"pictures", s.expireMedia},
+		{"spam", s.deleteOldUnlinked},
 		{"records", s.fileDue},
 		{"daily", s.daily},
 		{"cleanup", s.pruneInbox},

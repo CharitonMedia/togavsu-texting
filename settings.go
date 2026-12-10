@@ -44,7 +44,7 @@ var settingHelp = map[string]string{
 	"plan_failed_notice_on":     "Text the client the update link when a plan payment fails.",
 	"plan_failed_text":          "{link} is the client portal's payment method address.",
 	"unmatched_media_days":      "Pictures on a conversation that isn't linked to a matter are deleted after this many days. Pictures on a matter are never deleted.",
-	"unlinked_text_days":        "Texts and pictures still on no matter this many days after they arrived are deleted as spam, once a day. Texts on a matter are never deleted.",
+	"unlinked_text_days":        "Texts and pictures still on no matter this many days after they arrived are deleted as spam. Texts on a matter are never deleted.",
 	"outbound_file_hours":       "A sent text is filed on its matter when the provider reports it delivered or failed, or after this many hours if no final status comes. A later status is filed as an update.",
 	"attach_only_shared_files":  "Only files shared with the client can be attached to a text.",
 	"secure_warning_text":       "Shown above every compose box.",

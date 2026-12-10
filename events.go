@@ -202,8 +202,7 @@ func (s *Server) processOne(ctx context.Context, id string) error {
 		return err
 	}
 	it.Payload = payload
-	clean := &cleanCarrier{}
-	work := context.WithValue(withSettingsCache(ctx), cleanCarrierKey{}, clean)
+	work := withSettingsCache(ctx)
 	werr := s.dispatch(work, it)
 	state, detail := "done", ""
 	if werr != nil {
@@ -225,12 +224,6 @@ func (s *Server) processOne(ctx context.Context, id string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE inbox SET state=$2,detail=$3,attempts=attempts+1,processed_at=$4 WHERE id=$1`, id, state, clip(detail, hundred*two), processed); err != nil {
 		return err
-	}
-	if werr == nil && clean.json != "" {
-		// A share link the carrier echoed back leaves the raw delivery too.
-		if _, err := tx.ExecContext(ctx, `UPDATE inbox SET payload=jsonb_set(payload,'{carrier_record}',$2::jsonb) WHERE id=$1`, id, clean.json); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }

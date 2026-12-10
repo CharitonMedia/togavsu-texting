@@ -126,8 +126,10 @@ func (s *Server) choices(ctx context.Context, v viewer, c convRow, contactID, co
 			out.Matters = append(out.Matters, choiceOf(m))
 		}
 	}
-	if strings.TrimSpace(q) != "" {
-		rows, err := s.firstPage(ctx, "/api/v1/matters?q="+url.QueryEscape(strings.TrimSpace(q)), v.Token)
+	if want := strings.ToLower(strings.TrimSpace(q)); want != "" {
+		// The core's matter list takes no search term, so Texting reads the matters the
+		// viewer can see and keeps those whose number or name holds the words.
+		rows, err := s.coreList(ctx, "/api/v1/matters", v.Token)
 		if err != nil {
 			return out, err
 		}
@@ -136,7 +138,13 @@ func (s *Server) choices(ctx context.Context, v viewer, c convRow, contactID, co
 			if err := json.Unmarshal(raw, &m); err != nil {
 				return out, err
 			}
+			if !strings.Contains(strings.ToLower(m.Label()), want) {
+				continue
+			}
 			out.Found = append(out.Found, choiceOf(m))
+			if len(out.Found) == listLimit {
+				break
+			}
 		}
 	}
 	return out, nil

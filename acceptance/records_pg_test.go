@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -141,8 +142,10 @@ func TestItem4ReceivedTextFiledAsRecord(t *testing.T) {
 		"America/Chicago", "UTC", "Provider module: " + providerA, "Provider message id: a-in-rec-1",
 		"=== start of message ===\n" + body + "\n=== end of message ===",
 		"Picture filed on the matter as \"" + pics[0].Name + "\"", "Togavsu file id " + pics[0].ID,
-		"Transmission record", "Source: webhook", "Signature verified: yes", "telnyx-signature-ed25519: " + carrierSig, "telnyx-timestamp: ",
-		`"event_type":"message.received"`, `"text":"Here's the photo`,
+		"Transmission record", "Source: webhook", "Carrier signature verified by the provider on the original bytes: yes",
+		"telnyx-signature-ed25519: " + carrierSig, "telnyx-timestamp: ", `"event_type":"message.received"`, `"text":"Here's the photo`,
+		"SHA-256 of the original bytes (payload_sha256): ", "Values the provider removed (redacted): none",
+		"it matches payload_sha256, so these are the carrier's bytes exactly", "=== start of carrier record ===\n{", "=== end of carrier record ===",
 	} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("record lacks %q:\n%s", want, content)
@@ -164,7 +167,7 @@ func TestItem4ReceivedTextFiledAsRecord(t *testing.T) {
 }
 
 // Item 1: a text on a matter can't be deleted by any route: no delete link on the page,
-// the delete page and endpoint refuse, the daily job passes it by, a later provider event
+// the delete page and endpoint refuse, the spam sweep passes it by, a later provider event
 // only adds a status, and a matter delete, close or archive event, a file trash event or
 // a release keeps it.
 func TestItem1LinkedTextNeverDeleted(t *testing.T) {
@@ -218,7 +221,7 @@ func TestItem1LinkedTextNeverDeleted(t *testing.T) {
 	kept("a release")
 	k.clock.Set(time.Now().AddDate(0, 0, 400))
 	k.tick()
-	kept("the daily job a year on")
+	kept("the spam sweep a year on")
 	if k.count(`SELECT COUNT(*) FROM conversations WHERE id=$1 AND matter_id=$2`, conv, w.Matter) != 1 {
 		t.Fatal("the conversation left its matter")
 	}
@@ -322,9 +325,9 @@ func TestItem2SpamDeleteRefusedOnceLinked(t *testing.T) {
 // spamNum is a second synthetic number with no contact.
 const spamNum = "+15555550188"
 
-// Item 2: the daily job deletes only texts on no matter older than unlinked_text_days,
+// Item 2: the spam sweep deletes only texts on no matter older than unlinked_text_days,
 // with their staged pictures, and never a text on a matter, however old.
-func TestItem2DailyJobDeletesOldUnlinkedOnly(t *testing.T) {
+func TestItem2SweepDeletesOldUnlinkedOnly(t *testing.T) {
 	k, w := setup(t)
 	f := k.fakes[providerA]
 	f.media["old-pic"] = []byte("\xff\xd8\xff synthetic old picture")
@@ -352,8 +355,7 @@ func TestItem2DailyJobDeletesOldUnlinkedOnly(t *testing.T) {
 	if k.count(`SELECT COUNT(*) FROM messages WHERE provider_message_id='a-in-old-linked'`) != 1 {
 		t.Fatal("an old text on a matter was deleted")
 	}
-	// Only once a day: another pass the same day deletes nothing new, a year on keeps the
-	// matter's text.
+	// A year on, the text on the matter and its record are still there.
 	k.clock.Set(start.AddDate(1, 0, 0))
 	k.tick()
 	if k.count(`SELECT COUNT(*) FROM messages WHERE provider_message_id='a-in-old-linked'`) != 1 || len(k.records(k.Admin, w.Matter, "Text from Avery Sample ")) != 1 {
@@ -542,13 +544,11 @@ func TestItem4OutboundFiledAtFinalStatus(t *testing.T) {
 	content := k.fileText(k.Admin, texts[0].ID)
 	for _, want := range []string{"Direction: sent", "Sent by: ", "(user)", "=== start of message ===\nBring your lease Monday.\n=== end of message ===",
 		"1. queued", "2. sent", "3. delivered, status_at 2026-12-09T18:04:05Z", "Cost: 0.0079 USD", "Source: api_response", "x-request-id: req-" + pmid,
-		"The header authorization was left out because it carries a credential.", `"text":"Bring your lease Monday."`} {
+		`"text":"Bring your lease Monday."`, "Carrier record: carrier record 1 below.", "Carrier record: carrier record 3 below.",
+		"Carrier signature verified by the provider on the original bytes: no"} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("sent record lacks %q:\n%s", want, content)
 		}
-	}
-	if strings.Contains(content, providerToken) {
-		t.Fatal("the provider token reached the record")
 	}
 	k.status(providerA, pmid, "failed", map[string]any{"error_code": "30007", "error_text": "Carrier filtered"})
 	updates := k.records(k.Admin, w.Matter, "Text status update ")
@@ -649,9 +649,12 @@ func TestItem4RefusedFilingQueuedAndRetried(t *testing.T) {
 	}
 }
 
-// Item 4 and MOD-TXT-13: no provider token, CORE-44 share link, context token or module
-// secret reaches a filed file, a table, a page or the log; the carrier's signature header
-// is in the file as evidence.
+// Item 4, item 5 and MOD-TXT-13: carrier records are kept and filed unchanged, with the
+// provider's payload_sha256 and redacted list, and no CORE-44 share link, context token or
+// module secret reaches a filed file, a table, a page or the log. The carrier's signature
+// header is in the file as evidence, and no log line holds a carrier record's bytes.
+// Updated for the new sms.provider.v1: the provider removes share links before it makes a
+// record, so the fixture does that and Texting files what it gets unchanged.
 func TestItem4NoSecretsInRecords(t *testing.T) {
 	k, w := setup(t)
 	k.future.enable()
@@ -667,20 +670,56 @@ func TestItem4NoSecretsInRecords(t *testing.T) {
 	link := links[0]
 	linkToken := link[strings.LastIndex(link, "/")+1:]
 	pmid := k.str(`SELECT provider_message_id FROM messages WHERE direction='out'`)
-	// A status event whose carrier payload and header echo the link.
-	rec := webhookRecord(map[string]any{"event_type": "message.finalized", "id": pmid, "media": []string{link}})
-	rec["headers"].(map[string]string)["x-carrier-media"] = link
+	// A status webhook whose carrier body named the link: the provider took it out.
+	original, _ := json.Marshal(map[string]any{"event_type": "message.finalized", "id": pmid, "media": []map[string]string{{"url": link}}})
+	kept, _ := json.Marshal(map[string]any{"event_type": "message.finalized", "id": pmid, "media": []map[string]string{{"url": "[removed]"}}})
+	rec := carrierRecordOf("webhook", true, map[string]string{"content-type": "application/json", "telnyx-signature-ed25519": carrierSig}, original, kept, []string{"data.media[0].url"})
 	k.status(providerA, pmid, "delivered", map[string]any{"carrier_record": rec})
 	texts := k.records(k.Admin, w.Matter, "Text to Avery Sample ")
 	if len(texts) != 1 {
 		t.Fatalf("records %+v", texts)
 	}
 	content := k.fileText(k.Admin, texts[0].ID)
-	if !strings.Contains(content, "Signed engagement letter.pdf") || !strings.Contains(content, "[file share link removed]") ||
-		!strings.Contains(content, "telnyx-signature-ed25519: "+carrierSig) || !strings.Contains(content, "no longer matches these bytes") {
-		t.Fatalf("record content:\n%s", content)
+	for _, want := range []string{"Signed engagement letter.pdf", "data.media_urls[0]", "data.media[0].url", `"url":"[removed]"`, `"media_urls":["[removed]"]`,
+		"SHA-256 of the original bytes (payload_sha256): " + sha(original), "it differs from payload_sha256 because of the values the provider removed",
+		"telnyx-signature-ed25519: " + carrierSig} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("record lacks %q:\n%s", want, content)
+		}
 	}
-	secrets := []string{providerToken, "files.example.test", linkToken, tok}
+	// The stored carrier records are the provider's values, unchanged.
+	var stored []string
+	rows, err := k.mdb().Query(`SELECT record FROM carrier_records ORDER BY created_at,id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		stored = append(stored, v)
+	}
+	rows.Close()
+	if len(stored) != 2 {
+		t.Fatalf("%d carrier records stored, want the send answer and the status", len(stored))
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stored[1]), &got); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(rec)
+	gotJSON, _ := json.Marshal(got)
+	if string(gotJSON) != string(want) {
+		t.Fatalf("stored carrier record changed:\n%s\nwant\n%s", gotJSON, want)
+	}
+	if !strings.Contains(content, stored[1]) {
+		t.Fatal("the filed record doesn't hold the carrier record as stored")
+	}
+	if logs := k.logs.String(); strings.Contains(logs, carrierSig) || strings.Contains(logs, rec["payload_base64"].(string)) || strings.Contains(logs, "message.finalized") {
+		t.Fatal("a carrier record's bytes reached the log")
+	}
+	secrets := []string{"files.example.test", linkToken, tok}
 	for _, m := range []string{texting.ID, providerA} {
 		for _, key := range []string{"togavsu_api_token", "togavsu_webhook_secret", "togavsu_db_password"} {
 			if v := k.Last(m).Secrets[key]; len(v) > 8 {
@@ -695,7 +734,7 @@ func TestItem4NoSecretsInRecords(t *testing.T) {
 	}
 	for where, b := range bodies {
 		for i, s := range secrets {
-			if i == 3 && where != "record file" && where != "log" {
+			if i == 2 && where != "record file" && where != "log" {
 				continue // a page's own forms carry the viewer's context token by design
 			}
 			if strings.Contains(b, s) {
@@ -703,7 +742,7 @@ func TestItem4NoSecretsInRecords(t *testing.T) {
 			}
 		}
 	}
-	rows, err := k.mdb().Query(`SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND data_type IN ('text','jsonb','bytea','character varying')`)
+	rows, err = k.mdb().Query(`SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND data_type IN ('text','jsonb','bytea','character varying')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,5 +793,79 @@ func TestItem2SettingsChecked(t *testing.T) {
 	}
 	if !strings.HasPrefix(got["unlinked_text_days"], "30|Texts and pictures still on no matter") || !strings.HasPrefix(got["outbound_file_hours"], "24|A sent text is filed") {
 		t.Fatalf("new settings %v", got)
+	}
+}
+
+// Item 1: closing and archiving the matter in the core keeps its texts, and the core
+// refuses to trash a text's record file.
+func TestItem1MatterClosedAndArchivedKeepsTexts(t *testing.T) {
+	k, w := setup(t)
+	k.received(providerA, "a-in-archive", averyNumber, "Keep this one")
+	conv := k.convFor(averyNumber)
+	texts := k.records(k.Admin, w.Matter, "Text from Avery Sample ")
+	if len(texts) != 1 {
+		t.Fatalf("records %+v", texts)
+	}
+	k.want(k.Admin.Do("POST", "/api/v1/matters/"+w.Matter+"/close", map[string]any{"reason": "Done", "acknowledge": true}), http.StatusOK)
+	k.want(k.Admin.Do("POST", "/api/v1/matters/"+w.Matter+"/archive", map[string]any{}), http.StatusOK)
+	k.coreEvent("matter.closed", "matter", w.Matter, w.Matter)
+	k.coreEvent("matter.archived", "matter", w.Matter, w.Matter)
+	k.clock.Set(k.clock.Now().AddDate(0, 0, 60))
+	k.tick()
+	if k.count(`SELECT COUNT(*) FROM messages WHERE conversation_id=$1 AND body='Keep this one'`, conv) != 1 ||
+		k.count(`SELECT COUNT(*) FROM conversations WHERE id=$1 AND matter_id=$2`, conv, w.Matter) != 1 {
+		t.Fatal("the archived matter's text is gone")
+	}
+	if r := k.Admin.Do("POST", "/api/v1/files/"+texts[0].ID+"/trash", map[string]any{}); r.Code != http.StatusConflict || !strings.Contains(r.Body, "kept as a record") {
+		t.Fatalf("trash of a text's record file: %d %s", r.Code, r.Body)
+	}
+	if r := k.do(coretest.Admin, "POST", "/api/conversations/"+conv+"/delete", map[string]any{"confirm": true}); r.Code != http.StatusConflict {
+		t.Fatalf("delete on the archived matter's conversation: %d %s", r.Code, r.Body)
+	}
+	if !strings.Contains(k.fileText(k.Admin, texts[0].ID), "Keep this one") {
+		t.Fatal("the record file lost the text")
+	}
+}
+
+// Item 5: a provider built before carrier_record and status_at leaves them out. The
+// record says null for the carrier record, and the status takes the time the event
+// reached Texting.
+func TestItem5MissingCarrierRecordAndStatusAt(t *testing.T) {
+	k, w := setup(t)
+	f := k.fakes[providerA]
+	k.push(providerA, "message.received", uuid(), map[string]any{
+		"provider": providerA, "provider_message_id": "a-in-old-provider", "provider_number_id": f.numberID(),
+		"from_e164": averyNumber, "to_e164": f.number, "body": "From an older provider", "media_refs": []string{},
+		"received_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	texts := k.records(k.Admin, w.Matter, "Text from Avery Sample ")
+	if len(texts) != 1 {
+		t.Fatalf("records %+v", texts)
+	}
+	if c := k.fileText(k.Admin, texts[0].ID); !strings.Contains(c, "Carrier record with the received text: null (the provider passed on none).") {
+		t.Fatalf("received record without a carrier record:\n%s", c)
+	}
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	var res struct {
+		MessageID string `json:"message_id"`
+	}
+	k.decode(k.want(k.do(coretest.Staff, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Got it."}), http.StatusOK), &res)
+	pmid := k.str(`SELECT provider_message_id FROM messages WHERE id=$1`, res.MessageID)
+	at := time.Date(2026, 12, 10, 15, 4, 5, 0, time.UTC)
+	k.clock.Set(at)
+	k.push(providerA, "message.status", uuid(), map[string]any{"provider_message_id": pmid, "status": "delivered",
+		"error_code": nil, "error_text": nil, "cost": nil, "currency": nil})
+	got := k.str(`SELECT status_at FROM status_events WHERE message_id=$1 AND source='event'`, res.MessageID)
+	if arrived, err := time.Parse(time.RFC3339Nano, got); err != nil || arrived.Before(at) || arrived.After(at.Add(time.Minute)) {
+		t.Fatalf("status_at %s, want the time the event reached Texting, just after %s", got, at.Format(time.RFC3339))
+	}
+	sent := k.records(k.Admin, w.Matter, "Text to Avery Sample ")
+	if len(sent) != 1 {
+		t.Fatalf("sent records %+v", sent)
+	}
+	c := k.fileText(k.Admin, sent[0].ID)
+	if !strings.Contains(c, "2. delivered, status_at "+got+" ") || !strings.Contains(c, "Carrier record: null (the provider passed on none).") ||
+		!strings.Contains(c, "Carrier record: carrier record 1 below.") {
+		t.Fatalf("sent record:\n%s", c)
 	}
 }

@@ -482,12 +482,6 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 		Status            string          `json:"status"`
 		CarrierRecord     json.RawMessage `json:"carrier_record"`
 	}
-	// Only hashes of the share links are kept, so a carrier record that repeats a link can
-	// have it taken out before it is stored or filed.
-	hashes := make([]string, zero, len(media))
-	for _, l := range media {
-		hashes = append(hashes, hashOf(l))
-	}
 	err = s.providerCall(ctx, conv.Provider, "send", msgID, map[string]any{
 		"provider_number_id": conv.ProviderNumberID, "to_e164": conv.Outside, "body": body, "media": media,
 	}, &out)
@@ -507,7 +501,7 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 	default:
 		status = statusQueued
 	}
-	if err := s.recordSend(ctx, msgID, out.ProviderMessageID, status, hashes, out.CarrierRecord); err != nil {
+	if err := s.recordSend(ctx, msgID, out.ProviderMessageID, status, out.CarrierRecord); err != nil {
 		return "", err
 	}
 	if err := s.recountUsage(ctx, s.now()); err != nil {
@@ -524,7 +518,7 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 // recordSend stores the provider's answer to a send: its message id, the status, when it
 // took the text, the first status in the text's history and the carrier's answer. A
 // repeated answer for the same request adds nothing to the history.
-func (s *Server) recordSend(ctx context.Context, msgID, providerID, status string, hashes []string, carrier json.RawMessage) error {
+func (s *Server) recordSend(ctx context.Context, msgID, providerID, status string, carrier json.RawMessage) error {
 	tx, err := s.c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -533,11 +527,6 @@ func (s *Server) recordSend(ctx context.Context, msgID, providerID, status strin
 	if _, err := tx.ExecContext(ctx, `UPDATE messages SET provider_message_id=$2,status=$3,hold_reason='',sent_at=COALESCE(sent_at,$4),updated_at=$4 WHERE id=$1`,
 		msgID, providerID, status, s.now()); err != nil {
 		return err
-	}
-	for _, h := range hashes {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO share_link_hashes(message_id,sha256) VALUES($1,$2) ON CONFLICT DO NOTHING`, msgID, h); err != nil {
-			return err
-		}
 	}
 	var seen int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM status_events WHERE message_id=$1 AND source='send'`, msgID).Scan(&seen); err != nil {
@@ -548,7 +537,7 @@ func (s *Server) recordSend(ctx context.Context, msgID, providerID, status strin
 		if err != nil {
 			return err
 		}
-		if err := s.storeCarrier(ctx, tx, msgID, carrierSend, evID, "", carrier); err != nil {
+		if err := s.storeCarrier(ctx, tx, msgID, carrierSend, evID, carrier); err != nil {
 			return err
 		}
 	}

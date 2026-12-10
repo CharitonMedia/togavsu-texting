@@ -112,7 +112,7 @@ help:
         - Every text on a matter is filed in full on the matter as a record file, with its delivery history and the carrier's transmission record. Each text in a conversation shows **Filed on the matter** with a link, or **Not filed yet** and why.
         - Texts on a matter can't be deleted, even when the matter is closed, archived or deleted, or the sender unsends the text.
         - A conversation on no matter has an **Assign to matter** button. Pick the contact and one of their matters, or search for a matter. Its texts and pictures are then filed on that matter.
-        - Texts on no matter can be deleted as spam, one text or the whole conversation. Texts still on no matter after 30 days are deleted once a day.
+        - Texts on no matter can be deleted as spam, one text or the whole conversation. Texts still on no matter 30 days after they arrived are deleted automatically; the setting **Days before texts on no matter are deleted as spam** changes the 30.
     - id: settings
       title: Texting settings
       keywords: [settings, quiet hours, reminders, consent]

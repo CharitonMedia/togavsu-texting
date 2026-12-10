@@ -52,34 +52,23 @@ CREATE TABLE status_events (
 );
 CREATE INDEX status_events_message ON status_events (message_id, created_at);
 
--- Every carrier record exactly as the provider passed it on, less any credential header
--- or file share link, which never reach this table (redacted says what was taken out).
+-- Every carrier record as the provider passed it on (sms.provider.v1 Carrier
+-- records): the JSON value unchanged, with its payload_sha256 and redacted list. The
+-- provider has already replaced every share link and carrier media address with
+-- [removed] before the record was made. A null carrier_record stores no row.
 CREATE TABLE carrier_records (
   id TEXT PRIMARY KEY,
   created_at timestamptz NOT NULL,
   message_id TEXT NOT NULL REFERENCES messages (id) ON DELETE RESTRICT,
   status_event_id TEXT REFERENCES status_events (id) ON DELETE RESTRICT,
   kind text NOT NULL,
-  source text NOT NULL,
-  received_at text NOT NULL DEFAULT '',
-  signature_verified boolean NOT NULL DEFAULT false,
-  headers jsonb NOT NULL DEFAULT '{}',
-  payload_base64 text NOT NULL DEFAULT '',
-  redacted text NOT NULL DEFAULT '',
+  record text NOT NULL,
   record_file_id TEXT REFERENCES record_files (id) ON DELETE RESTRICT,
   CONSTRAINT carrier_records_kind CHECK (kind IN ('received', 'send', 'status'))
 );
 CREATE INDEX carrier_records_message ON carrier_records (message_id, created_at);
 
--- Hashes of the share links a text was sent with, so a later carrier record that repeats
--- one can have it taken out. The links themselves are never stored.
-CREATE TABLE share_link_hashes (
-  message_id TEXT NOT NULL REFERENCES messages (id) ON DELETE RESTRICT,
-  sha256 text NOT NULL,
-  PRIMARY KEY (message_id, sha256)
-);
-
--- When each once-a-day pass of the processor last ran.
+-- When each once-a-day pass of the processor last ran, kept by the firm's calendar day.
 CREATE TABLE job_runs (
   name text PRIMARY KEY,
   last_run_at timestamptz NOT NULL

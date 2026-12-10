@@ -45,9 +45,6 @@ const (
 	firmNumberB  = "+15555550160"
 	averyHomeNum = "+15555550109"
 
-	// providerToken is a synthetic provider credential the fixture slips into a carrier
-	// record's headers. It must never reach a table, file, page or log.
-	providerToken = "synthetic-provider-token-7f3a91"
 	// carrierSig is the fixture carrier's signature header value, which is kept as evidence.
 	carrierSig = "synthetic-carrier-signature-5c2e"
 )
@@ -296,15 +293,19 @@ func (k *kit) installProvider(id string) *fakeProvider {
 				f.sends = append(f.sends, sent{NumberID: in.NumberID, To: in.To, Body: in.Body, Media: in.Media})
 				f.next++
 				pmid := fmt.Sprintf("%s-out-%d", id, f.next)
-				// The carrier's answer echoes the media links, as some carriers do, and the
-				// fixture adds a credential header the contract forbids, so Texting's cleaning
-				// is tested (sms.provider.v1 Carrier records).
-				echo, _ := json.Marshal(map[string]any{"data": map[string]any{"id": pmid, "text": in.Body, "to": in.To, "media_urls": in.Media}})
-				answer := map[string]any{"provider_message_id": pmid, "status": "queued", "carrier_record": map[string]any{
-					"source": "api_response", "received_at": time.Now().UTC().Format(time.RFC3339), "signature_verified": false,
-					"headers":        map[string]string{"content-type": "application/json", "x-request-id": "req-" + pmid, "authorization": "Bearer " + providerToken},
-					"payload_base64": base64.StdEncoding.EncodeToString(echo),
-				}}
+				// The carrier's answer echoes the media links, as Telnyx's does. As the contract
+				// says, the provider replaces each with [removed] before it makes the record and
+				// lists it in redacted; payload_sha256 is of the bytes as the carrier sent them.
+				original, _ := json.Marshal(map[string]any{"data": map[string]any{"id": pmid, "text": in.Body, "to": in.To, "media_urls": in.Media}})
+				removed := make([]string, len(in.Media))
+				paths := make([]string, len(in.Media))
+				for i := range in.Media {
+					removed[i] = "[removed]"
+					paths[i] = fmt.Sprintf("data.media_urls[%d]", i)
+				}
+				kept, _ := json.Marshal(map[string]any{"data": map[string]any{"id": pmid, "text": in.Body, "to": in.To, "media_urls": removed}})
+				answer := map[string]any{"provider_message_id": pmid, "status": "queued", "carrier_record": carrierRecordOf("api_response", false,
+					map[string]string{"content-type": "application/json", "x-request-id": "req-" + pmid}, original, kept, paths)}
 				f.answers[env.RequestID] = answer
 				if f.lost > 0 {
 					f.lost--
@@ -404,14 +405,20 @@ func (k *kit) received(provider, msgID, from, body string, media ...string) {
 }
 
 // webhookRecord is a carrier webhook as a provider passes it on: the carrier's own body
-// bytes, signed, with its signature and time headers.
+// bytes, signed, with its signature and time headers, and nothing removed.
 func webhookRecord(payload any) map[string]any {
 	raw, _ := json.Marshal(payload)
+	return carrierRecordOf("webhook", true, map[string]string{"content-type": "application/json", "telnyx-signature-ed25519": carrierSig,
+		"telnyx-timestamp": fmt.Sprint(time.Now().Unix())}, raw, raw, []string{})
+}
+
+// carrierRecordOf builds a carrier record as sms.provider.v1 shapes it: original is the
+// body as the carrier sent it, kept the body after the provider removed the values at
+// redacted.
+func carrierRecordOf(source string, verified bool, headers map[string]string, original, kept []byte, redacted []string) map[string]any {
 	return map[string]any{
-		"source": "webhook", "received_at": time.Now().UTC().Format(time.RFC3339), "signature_verified": true,
-		"headers": map[string]string{"content-type": "application/json", "telnyx-signature-ed25519": carrierSig,
-			"telnyx-timestamp": fmt.Sprint(time.Now().Unix())},
-		"payload_base64": base64.StdEncoding.EncodeToString(raw),
+		"source": source, "received_at": time.Now().UTC().Format(time.RFC3339), "signature_verified": verified,
+		"headers": headers, "payload_base64": base64.StdEncoding.EncodeToString(kept), "payload_sha256": sha(original), "redacted": redacted,
 	}
 }
 

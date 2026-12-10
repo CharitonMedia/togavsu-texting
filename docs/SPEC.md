@@ -75,42 +75,12 @@ Texts travel over the phone network and aren't encrypted. The compose box shows 
 
 ### 8.11 Records
 
-Patrick's direction of December 9, 2026: a text on a matter can never be deleted, every text sent or received on a matter is filed in full on the matter with all its transmission coding for proof, staff can delete spam that isn't on a matter, and texts still on no matter after 30 days are deleted.
-
 - Each message is a timeline event on its matter (texting.message_in or texting.message_out, client_visible false) with the first 140 characters, so the matter's history is complete.
-- Messages, conversations, consent and schedules live in mod_texting.
-
-**Texts on a matter are never deleted.** Once a conversation is linked to a matter (conversations.matter_id is set), nothing in the module removes or changes its texts or their pictures: no page, endpoint, daily job, provider event or core event. A matter that is closed, archived or deleted keeps its texts. A later message.status adds a status to a text's history and never removes the text, so a sender who unsends a text on their phone changes nothing here. A linked conversation never moves to another matter and can't be marked not client business. POST /api/release refuses a matter_id, and refuses a file_id that is a record file or a picture on a linked conversation. Every delete in the module checks, inside the same transaction and with the conversation row locked, that the conversation is on no matter, so a link made at the same moment wins and the delete is refused.
-
-**Spam on no matter.** On a conversation on no matter, staff can delete one text with its pictures, or the whole conversation, from a plain confirmation page (Delete as spam), or with POST /api/conversations/{id}/delete and confirm true. Once a day the processor deletes every text, and its staged pictures, still on no matter unlinked_text_days (default 30) after it arrived, and a conversation left with no texts. unmatched_media_days stays a separate setting for staged pictures alone, so a firm can drop pictures sooner than texts; it too applies only to conversations on no matter. Consent and opt-out records are never deleted with a text: a STOP outlives any spam delete.
-
-**Assign to matter.** Every conversation on no matter shows an Assign to matter button. Its page offers the contacts that hold the number, a contact search, the picked contact's matters, and a matter search, all read with the viewer's context, so the core's walls decide what is offered and a walled matter can't be picked by someone outside the wall. Assigning (POST /api/conversations/{id}/assign-matter, or the older link endpoint) links the conversation and files every text and picture on it.
-
-**Every text is filed as a record file.** Each text on a matter becomes one UTF-8 .txt core file on that matter, filed with record true (modulekit.PublishFile with Record set), named "Text from {contact} {date} {time}.txt" or "Text to ...". It holds:
-
-- a header: direction, matter, contact, from and to numbers, the firm number's label, the time in the firm's time zone and in UTC, the provider module and provider message id, and for a sent text who sent it (a user, a module or a reminder);
-- the full body exactly as received, between start and end lines;
-- the attachments, each with the core file name it was filed as;
-- the delivery status history: each status with status_at, error_code, error_text, cost and currency;
-- a Transmission record section that copies every carrier record unchanged: source, received_at, signature_verified, each header, and the payload decoded as UTF-8 when it is valid UTF-8, otherwise the base64 as given.
-
-Two things are taken out before any carrier record is stored, and the file says what was taken out: a credential header (authorization, cookie, an API key), which the contract forbids anyway, and a CORE-44 share link the carrier echoed back. Share links are never stored; Texting keeps only their hashes to recognise them. When a link is taken out of a payload the file says the carrier's signature no longer matches those bytes. Carrier signature headers stay in the file, as the contract intends.
-
-Every carrier record and status event is stored in mod_texting (carrier_records, status_events) and never trimmed while its text exists. A missing carrier_record is null; a missing status_at is the time the event arrived.
-
-**When a text is filed.**
-
-- A received text is filed as soon as it arrives on a linked conversation and its pictures are fetched and filed, so the record names their core files. A text on no matter is filed when the conversation is assigned.
-- A sent text is filed at its final status (delivered, failed or undelivered), or outbound_file_hours (default 24) after the provider took it if no final status has come. A text that never reached the provider (held, cancelled, or refused before sending) isn't filed.
-- A status or carrier record that comes after the text's file is filed as a separate "Text status update ..." record file that names the first file and its Togavsu file id.
-
-**Filing never loses a text.** A record's content is built once and frozen with its sha256, so every try files the same bytes. If the core refuses or doesn't answer, the record stays queued with the reason, the conversation shows "Not filed yet" and that reason on the text, and the record is tried again on the next provider event, on the daily pass, and when someone who works on the matter opens the conversation (which also files records the module's own token can't, such as on a walled matter). Each filed text shows "Filed on the matter" with a link to the core file.
-
-**No duplicates.** The core file id is kept on the record (unique), each try sends a stable Idempotency-Key, and before a retry Texting looks for a record file of the same name and sha256 on the matter that no other record claims, and takes it instead of filing again. Only one process files a record at a time (a Postgres advisory lock per record).
+- Messages, conversations, consent and schedules live in mod_texting. Message bodies are kept until the matter is deleted under the core's retention rules; the module follows the core's matter delete and Release events like the batch 1 modules.
 
 ### 8.12 Data
 
-mod_texting: numbers (provider, provider_number_id, e164, label, shared or user_id), conversations (number_id, outside_e164, contact_id, matter_id, state, assigned_user_id, last_message_at, unread counts), messages (conversation_id, direction, body, provider, provider_message_id unique per provider, status, error, sent_by user or module or reminder, cost, created_at), media (message_id, file_id or staged ref), consent (e164, state, source, recorded_by, at, history), reminder_schedule (kind, record id, offset, due_at, state), snippets, inbox (raw provider deliveries before processing, kept 30 days), monthly_usage, record_files (each record file of a text: its frozen content, sha256, state, the core file id and the last filing error), status_events (every delivery status), carrier_records (every carrier record), share_link_hashes (hashes of sent share links, never the links) and job_runs (when the daily pass last ran).
+mod_texting: numbers (provider, provider_number_id, e164, label, shared or user_id), conversations (number_id, outside_e164, contact_id, matter_id, state, assigned_user_id, last_message_at, unread counts), messages (conversation_id, direction, body, provider, provider_message_id unique per provider, status, error, sent_by user or module or reminder, cost, created_at), media (message_id, file_id or staged ref), consent (e164, state, source, recorded_by, at, history), reminder_schedule (kind, record id, offset, due_at, state), snippets, inbox (raw provider deliveries before processing, kept 30 days), monthly_usage.
 
 ### 8.13 Permissions, events and settings
 
@@ -166,6 +136,38 @@ Scopes: contacts:read, contacts:write (new contact from triage), matters:read, f
 - **Vendor API references:** 8am (LawPay) at api.8am.com, Google Calendar API v3, Microsoft Graph v1.0 calendar and subscription APIs, DocuSeal's API reference, Zoom Phone API and webhooks, Telnyx Messaging API v2.
 
 Criterion ids: CU3 for core update 3, PLN for payment plans and autopay, CAL for calendar sync, TRC for trust reconciliation, MOD-TXT for texting, MOD-ZSM for Zoom texting, MOD-TEL for Telnyx, MOD-SIG for signing, MOD-TPL for conditional templates, MOD-CPT for the client portal changes. Shared and cross-feature criteria are B3-ALL and B3-INT.
+
+## Texts kept as records (the module's own section)
+
+This section isn't PRD text. It describes what the module does under Patrick's direction of December 9, 2026, given after the PRD was approved: a text on a matter can never be deleted, every text sent or received on a matter is filed in full on the matter with all its transmission coding for proof, staff can delete spam that isn't on a matter, and texts still on no matter 30 days after they arrived are deleted. That direction replaces the second bullet of 8.11 where they differ: message bodies on a matter are never released, not even when the core deletes the matter, so the module doesn't follow the core's matter delete or Release events for them. It adds the tables listed at the end of this section to 8.12.
+
+**Texts on a matter are never deleted.** Once a conversation is linked to a matter (conversations.matter_id is set), nothing in the module removes or changes its texts or their pictures: no page, endpoint, scheduled job, provider event or core event. A matter that is closed, archived or deleted keeps its texts. A later message.status adds a status to a text's history and never removes the text, so a sender who unsends a text on their phone changes nothing here. A linked conversation never moves to another matter and can't be marked not client business. POST /api/release refuses every matter_id, and refuses a file_id that is a record file or a picture on a linked conversation. Every delete in the module checks, inside the same transaction and with the conversation row locked, that the conversation is on no matter, so a link made at the same moment wins and the delete is refused.
+
+**Spam on no matter.** On a conversation on no matter, staff can delete one text with its pictures, or the whole conversation, from a plain confirmation page (Delete as spam), or with POST /api/conversations/{id}/delete and confirm true. On every pass of the processor, every text still on no matter unlinked_text_days (default 30) after it arrived is deleted with its staged pictures, status history and carrier records, and a conversation left with no texts goes too. unmatched_media_days stays a separate setting for staged pictures alone, so a firm can drop pictures sooner than texts; it too applies only to conversations on no matter. Consent and opt-out records are never deleted with a text: a STOP outlives any spam delete.
+
+**Assign to matter.** Every conversation on no matter shows an Assign to matter button. Its page offers the contacts that hold the number, a contact search, the picked contact's matters, and a matter search, all read with the viewer's context, so the core's walls decide what is offered and a walled matter can't be picked by someone outside the wall. GET /api/conversations/{id}/matter-choices gives an agent the same choices. Assigning (POST /api/conversations/{id}/assign-matter, or the older link endpoint) reads the matter with the viewer's context, so staff without access to the matter are refused, then links the conversation and files every text and picture on it.
+
+**Every text is filed as a record file.** Each text on a matter becomes one UTF-8 .txt core file on that matter, filed with record true (modulekit.PublishFile with Record set), named "Text from {contact} {date} {time}.txt" or "Text to ...". A received text is filed with origin received and a sent text with origin firm. A record file can't take a new version, be restored, trashed, purged or moved, so the core keeps it as filed. It holds:
+
+- a header: direction, matter, contact, from and to numbers, the firm number's label, the time in the firm's time zone and in UTC, the carrier's time as the provider gave it, the provider module and provider message id, and for a sent text who sent it (a user, a module or a reminder);
+- the full body exactly as received or sent, between start and end lines;
+- the attachments, each with the core file name and Togavsu file id it was filed as;
+- the delivery status history: each status, from the send answer and every message.status, with status_at, error_code, error_text, cost and currency, and which carrier record came with it (or null);
+- a Transmission record section with every carrier record (sms.provider.v1 Carrier records) from the send answer, message.received and message.status. Each is shown readably (source, received_at, signature_verified, payload_sha256, the redacted paths, each header, the payload decoded as UTF-8 when it is valid UTF-8, and whether the stored payload's SHA-256 matches payload_sha256), and then copied as the provider passed it on, every value unchanged, as JSON between start and end lines. The payload bytes and payload_sha256 are kept exactly; only the JSON's key order and spacing may differ from the provider's, since Texting holds the delivery as Postgres jsonb.
+
+Texting stores carrier_record values as the provider passed them on and puts them in the record unchanged. The provider has already replaced every share link and carrier media address with [removed] and listed each in redacted before making the record, so a record holds nothing that opens a file. A missing carrier_record is null and the record says so; a missing status_at is the time the event reached Texting. No log line holds a carrier record's bytes. Every carrier record and status event is stored in mod_texting (carrier_records, status_events) and never trimmed while its text exists.
+
+**When a text is filed.**
+
+- A received text is filed as soon as it arrives on a linked conversation and its pictures are fetched and filed, so the record names their core files. A text on no matter is filed when the conversation is assigned.
+- A sent text is filed at its final status (delivered, failed or undelivered), or outbound_file_hours (default 24) after the provider took it if no final status has come. A text that never reached the provider (held, cancelled, or refused before sending) isn't filed.
+- A record file can't take a new version, so a status or carrier record that comes after the text's file is filed as a new "Text status update ..." record file that names the first file and its Togavsu file id. Each status event that arrives after filing makes its own update file; statuses that pile up while the core can't take files go in one update file together. Either way the whole delivery history is on the matter.
+
+**Filing never loses a text.** A record's content is built once and frozen with its sha256, so every try files the same bytes. If the core refuses or doesn't answer, the record stays queued with the reason, the conversation shows "Not filed yet" and that reason on the text, and the record is tried again on the next provider event, once a day, and when someone who works on the matter opens the conversation (which also files records the module's own token can't, such as on a walled matter). Each filed text shows "Filed on the matter" with a link to the core file.
+
+**No duplicates.** The core file id is kept on the record (unique), each try sends a stable Idempotency-Key, and before a retry Texting looks for a record file of the same name and sha256 on the matter that no other record claims, and takes it instead of filing again. Only one process files a record at a time (a Postgres advisory lock per record).
+
+**Tables added to 8.12.** record_files (each record file of a text: its frozen content, sha256, state, the core file id and the last filing error), status_events (every delivery status), carrier_records (every carrier record, as given) and job_runs (when the once-a-day retry last ran).
 
 ## Not working yet
 
