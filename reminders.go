@@ -111,7 +111,7 @@ func (s *Server) schedule(ctx context.Context, kind, record, key, matter string,
 		return err
 	}
 	if prevMsg != "" {
-		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_text='The reminder moved.',updated_at=$2 WHERE id=$1 AND status IN ('scheduled','held')`, prevMsg, now); err != nil {
+		if err := s.cancelQueued(ctx, []string{prevMsg}, "The reminder moved."); err != nil {
 			return err
 		}
 	}
@@ -133,12 +133,48 @@ func (s *Server) cancelOtherOffsets(ctx context.Context, kind, record string, ke
 // cancelReminders cancels a record's waiting reminders and any text they left for quiet hours.
 func (s *Server) cancelReminders(ctx context.Context, kind, record, why string) error {
 	now := s.now()
-	if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_text=$3,updated_at=$4 WHERE status IN ('scheduled','held') AND id IN
-		(SELECT message_id FROM reminder_schedule WHERE kind=$1 AND record_id=$2 AND message_id IS NOT NULL)`, kind, record, why, now); err != nil {
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT message_id FROM reminder_schedule WHERE kind=$1 AND record_id=$2 AND message_id IS NOT NULL ORDER BY message_id`, kind, record)
+	if err != nil {
 		return err
 	}
-	_, err := s.c.DB.ExecContext(ctx, `UPDATE reminder_schedule SET state='cancelled',detail=$3,updated_at=$4 WHERE kind=$1 AND record_id=$2 AND state='scheduled'`, kind, record, why, now)
+	msgs := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		msgs = append(msgs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := s.cancelQueued(ctx, msgs, why); err != nil {
+		return err
+	}
+	_, err = s.c.DB.ExecContext(ctx, `UPDATE reminder_schedule SET state='cancelled',detail=$3,updated_at=$4 WHERE kind=$1 AND record_id=$2 AND state='scheduled'`, kind, record, why, now)
 	return err
+}
+
+// cancelQueued cancels reminder texts left scheduled or held for quiet hours. A text that
+// may already have gone leaves its queue first (keepQueuedMaybeSent), so it keeps its "may
+// have been sent" note, or takes the status its provider gave, and is never marked
+// cancelled; the cancel itself skips any text carrying no_answer or a provider message id
+// as a second guard.
+func (s *Server) cancelQueued(ctx context.Context, msgs []string, why string) error {
+	for _, id := range msgs {
+		for _, status := range []string{statusScheduled, statusHeld} {
+			if _, err := s.keepQueuedMaybeSent(ctx, id, status); err != nil {
+				return err
+			}
+		}
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_text=$2,updated_at=$3 WHERE id=$1 AND status IN ('scheduled','held')
+			AND COALESCE(error_code,'')<>'no_answer' AND provider_message_id IS NULL`, id, why, s.now()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type invoice struct {

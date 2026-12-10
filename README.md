@@ -69,8 +69,16 @@ instead of going, before an opt-out cancel or a quiet-hours reschedule can touch
 recording consent doesn't count it. Once the provider has given a text its message id, no
 later try hands it over again or marks it failed. A text is handed over only while it is
 still in the status the pass or call found it in, so a reminder text cancelled after the
-scheduled pass listed it (the reminder moved) never goes. A reminder whose repeat is
-refused in quiet hours stays scheduled and goes on the first pass after they end.
+scheduled pass listed it (the reminder moved) never goes. Such a refused hand-over is an
+error (text_changed), never a success: recording consent doesn't count a held text
+cancelled in the meantime, and a reminder whose text failed just before its repeat went
+stays scheduled (the refusal is marked "try again" while the text is failed or still being
+handed over) and goes on the next pass. A reminder whose repeat is refused in quiet hours
+stays scheduled and goes on the first pass after they end. When a reminder moves or is
+cancelled, a text it left waiting that may already have gone isn't cancelled: it goes back
+to failed as no_answer first and keeps its note. A queued text the provider already took
+(it has a provider message id) leaves the queue with the status the provider gave, so it
+isn't cancelled and isn't listed again on every pass.
 
 A scheduled or held text whose move to the firm's other number finds that conversation
 changed under it (deleted as spam at that moment) waits for the next pass. Recording

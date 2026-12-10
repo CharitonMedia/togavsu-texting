@@ -666,8 +666,9 @@ func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, e
 		if err != nil {
 			return n, err
 		}
-		// A text that may already have gone goes back to failed:no_answer and isn't
-		// counted, so quiet hours never reschedule it for a later hand-over.
+		// A text that may already have gone leaves the queue (failed:no_answer, or the
+		// status its provider gave when the provider took it) and isn't counted, so quiet
+		// hours never reschedule it for a later hand-over.
 		if kept, err := s.keepQueuedMaybeSent(ctx, id, statusHeld); err != nil {
 			return n, err
 		} else if kept {
