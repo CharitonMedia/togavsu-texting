@@ -187,9 +187,22 @@ func (s *Server) fileMessage(ctx context.Context, tok, msgID string) error {
 	if err != nil {
 		return err
 	}
-	ok, err := s.due(ctx, f)
-	if err != nil || !ok {
+	if f.MatterID == "" {
+		return nil
+	}
+	// Once the text's own record exists, it was due, and anything that comes later (a
+	// status, a carrier record) goes into an update record whatever the text's status now
+	// says. due isn't asked again, so a late non-final status or a settings read that
+	// fails can't leave a later status unfiled.
+	var started bool
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM record_files WHERE message_id=$1 AND seq=$2)`, msgID, zero).Scan(&started); err != nil {
 		return err
+	}
+	if !started {
+		ok, err := s.due(ctx, f)
+		if err != nil || !ok {
+			return err
+		}
 	}
 	if _, err := s.c.DB.ExecContext(ctx, `INSERT INTO record_files(id,created_at,updated_at,message_id,seq,kind,matter_id) VALUES($1,$2,$2,$3,$4,$5,$6)
 		ON CONFLICT (message_id,seq) DO NOTHING`, ids.New(), s.now(), msgID, zero, recordText, f.MatterID); err != nil {
@@ -325,8 +338,9 @@ func (s *Server) attempt(ctx context.Context, tok string, f textFacts, recID str
 	var kind, state, name, sum, matter string
 	var content []byte
 	var attempts int
-	if err := s.c.DB.QueryRowContext(ctx, `SELECT kind,state,name,content,sha256,attempts,matter_id FROM record_files WHERE id=$1`, recID).
-		Scan(&kind, &state, &name, &content, &sum, &attempts, &matter); err != nil {
+	var maybeFiled bool
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT kind,state,name,content,sha256,attempts,matter_id,maybe_filed FROM record_files WHERE id=$1`, recID).
+		Scan(&kind, &state, &name, &content, &sum, &attempts, &matter, &maybeFiled); err != nil {
 		return err
 	}
 	if state != recordQueued {
@@ -355,15 +369,21 @@ func (s *Server) attempt(ctx context.Context, tok string, f textFacts, recID str
 		origin = originReceived
 	}
 	fileID := ""
-	if attempts > zero {
+	if attempts > zero && maybeFiled {
 		// An earlier try may have reached the core before its answer was lost.
-		if fileID, err = s.alreadyFiled(ctx, tok, matter, origin, sum); err != nil {
+		if fileID, err = s.alreadyFiled(ctx, tok, matter, origin, sum, name); err != nil {
 			s.recordFailed(ctx, recID, err)
 			return err
 		}
 	}
 	if fileID == "" {
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE record_files SET maybe_filed=true WHERE id=$1`, recID); err != nil {
+			return err
+		}
 		if fileID, err = s.publishRecord(ctx, tok, "record:"+recID, matter, name, recordMediaType, origin, content); err != nil {
+			// Only a try whose answer may have been lost (no answer, or the core failed on
+			// its side) can have filed a copy, so only then does the next try look for one.
+			_, _ = s.c.DB.ExecContext(ctx, `UPDATE record_files SET maybe_filed=$2 WHERE id=$1`, recID, mayHaveFiled(err))
 			s.recordFailed(ctx, recID, err)
 			return err
 		}
@@ -378,6 +398,22 @@ func (s *Server) recordFailed(ctx context.Context, recID string, cause error) {
 	reason := filingReason(cause)
 	s.c.Log.Printf("texting: record %s not filed yet: %s", recID, filingCode(cause))
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE record_files SET last_error=$2,last_code=$3,updated_at=$4 WHERE id=$1 AND state='queued'`, recID, reason, failureKind(cause), s.now())
+}
+
+// mayHaveFiled says whether a failed publish may still have filed a copy: the core didn't
+// answer or failed on its side, or answered with a code Texting doesn't know. A plain
+// refusal (no access, bad input, too large, a conflict, slow down) filed nothing.
+func mayHaveFiled(err error) bool {
+	switch filingCode(err) {
+	case "forbidden", "not_found", "unauthorized", "validation", "invalid", "invalid_input", "unprocessable",
+		"too_large", "conflict", "kept_as_record", "rate_limited", "too_many_requests":
+		return false
+	}
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status >= http.StatusBadRequest && ae.Status < http.StatusInternalServerError && ae.Code != "" {
+		return false
+	}
+	return true
 }
 
 // codeRefused marks a failure where the core refused Texting (a walled matter): only a
@@ -451,25 +487,42 @@ func (s *Server) publishRecord(ctx context.Context, tok, key, matter, name, medi
 
 // alreadyFiled finds a record file an earlier try put on the matter: a record file with
 // the same origin and the same bytes (sha256) that isn't already Texting's for another text
-// or picture. It goes by the bytes, never the name, so a copy someone renamed since is
-// still found. The core's file list doesn't give sha256, so each candidate's versions are
-// read; candidates are only unclaimed record files of that origin.
-func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum string) (string, error) {
+// or picture. It is asked only after a try whose answer may have been lost. It goes by the
+// bytes, never the name, so a copy someone renamed since is still found, but it reads the
+// versions of the copies named as the earlier try named them first, then the newest, and
+// at most alreadyFiledScan of them in one try.
+func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum, name string) (string, error) {
 	rows, err := s.coreList(ctx, "/api/v1/files?matter_id="+url.QueryEscape(matter), tok)
 	if err != nil {
 		return "", err
 	}
+	type candidate struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		CreatedAt string `json:"created_at"`
+		Origin    string `json:"origin"`
+		Record    bool   `json:"record"`
+	}
+	list := []candidate{}
 	for _, raw := range rows {
-		var f struct {
-			ID     string `json:"id"`
-			Origin string `json:"origin"`
-			Record bool   `json:"record"`
-		}
+		var f candidate
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return "", err
 		}
-		if !f.Record || f.Origin != origin {
-			continue
+		if f.Record && f.Origin == origin {
+			list = append(list, f)
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if a, b := list[i].Name == name, list[j].Name == name; a != b {
+			return a
+		}
+		return list[i].CreatedAt > list[j].CreatedAt
+	})
+	read := zero
+	for _, f := range list {
+		if read >= alreadyFiledScan {
+			break
 		}
 		var claimed int
 		if err := s.c.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM record_files WHERE file_id=$1)+(SELECT COUNT(*) FROM media WHERE file_id=$1)`, f.ID).Scan(&claimed); err != nil {
@@ -478,6 +531,7 @@ func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum stri
 		if claimed > zero {
 			continue
 		}
+		read++
 		var vs struct {
 			Data []struct {
 				SHA256 string `json:"sha256"`
@@ -980,8 +1034,25 @@ func (s *Server) fileConversation(ctx context.Context, tok, convID string) {
 
 // fileDue starts filing the texts that became due since the last pass: received texts
 // whose pictures are in and sent texts past their wait.
+//
+// It also files, as update records, the statuses and carrier records left unclaimed on a
+// text whose own record is already filed. Those normally go into an update record as they
+// arrive; this catches any that a failed step left behind, so none stays unfiled.
 func (s *Server) fileDue(ctx context.Context) error {
 	ctx = withSettingsCache(ctx)
+	loose, err := queryIDs(ctx, s.c.DB, `SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id
+		WHERE c.matter_id IS NOT NULL
+		AND m.id IN (SELECT message_id FROM status_events WHERE record_file_id IS NULL UNION SELECT message_id FROM carrier_records WHERE record_file_id IS NULL)
+		AND EXISTS (SELECT 1 FROM record_files r WHERE r.message_id=m.id AND r.seq=0 AND r.state='filed')
+		ORDER BY m.created_at,m.id LIMIT $1`, inboxBatch)
+	if err != nil {
+		return err
+	}
+	for _, id := range loose {
+		if err := s.fileMessage(ctx, "", id); err != nil {
+			s.c.Log.Printf("texting: filing a status update of text %s waits: %s", id, filingCode(err))
+		}
+	}
 	hours, err := s.fileHours(ctx)
 	if err != nil {
 		return err
@@ -1075,8 +1146,8 @@ var errKeptAsRecord = conflict("kept_as_record", "This conversation is on a matt
 // deleteUnlinked deletes one message, or the whole conversation when msgID is "", but
 // only while the conversation is on no matter. The conversation row is locked, so a link
 // made at the same moment waits and then finds nothing, or wins and the delete is refused.
-// A whole conversation deleted with a request key leaves a mark, so the same person's
-// repeat of that request is answered as done.
+// A text or a whole conversation deleted with a request key leaves a mark, so the same
+// person's repeat of that request is answered as done.
 func (s *Server) deleteUnlinked(ctx context.Context, convID, msgID, userID, requestKey string) (int, error) {
 	tx, err := s.c.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -1108,6 +1179,12 @@ func (s *Server) deleteUnlinked(ctx context.Context, convID, msgID, userID, requ
 	}
 	if err := s.purgeMessages(ctx, tx, msgs); err != nil {
 		return zero, err
+	}
+	if msgID != "" && requestKey != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO deleted_messages(id,conversation_id,deleted_at,user_id,request_key) VALUES($1,$2,$3,$4,$5)
+			ON CONFLICT (id) DO NOTHING`, msgID, convID, s.now(), userID, requestKey); err != nil {
+			return zero, err
+		}
 	}
 	if msgID == "" {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM conversations WHERE id=$1 AND matter_id IS NULL`, convID); err != nil {

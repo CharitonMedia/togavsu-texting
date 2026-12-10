@@ -23,6 +23,11 @@ var (
 	// processEverySeconds is Unified's inbox processor interval.
 	processEverySeconds = (ten + two + three)
 	contractKeepDays    = (ten - three)
+	// linkMarkPrefix is how many leading bytes of a share link's form a mark keeps: the
+	// scheme and its separator (such as "https://" or "https%3A"), which name no file.
+	linkMarkPrefix = two * two * two
+	// alreadyFiledScan is the most candidates alreadyFiled reads the versions of in one try.
+	alreadyFiledScan = ten*two + two + three
 )
 
 var (

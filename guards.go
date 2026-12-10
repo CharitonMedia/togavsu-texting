@@ -18,14 +18,21 @@ import (
 //     file's matter moves with the merge for the same reason.
 //   - deleting a text, a picture, a status, a carrier record or a record file whose
 //     conversation is on a matter (a record file row always is);
-//   - changing a text's words or moving it to another conversation;
+//   - changing a text's words or moving it to another conversation, and, once its
+//     conversation is on a matter, its direction, provider, times or who sent it
+//     (provider_message_id and sent_at may only be set where they were empty);
+//   - changing the firm number or the outside number of a conversation on a matter;
 //   - changing a carrier record's bytes, a status as received, or a record file's frozen
 //     content or its core file once set;
 //   - letting go of a picture on a matter (expiring, releasing or emptying it before it
-//     is filed, or changing the core file it was filed as);
+//     is filed, or changing the core file it was filed as), or changing its bytes, type,
+//     name, size or text once saved; the only change to its bytes is the one Texting
+//     makes when it files the picture (staged to filed, with the core file set);
 //   - emptying any of these tables while a conversation is on a matter.
 //
 // Deleting spam on a conversation with no matter, by hand or by the sweep, is untouched.
+// Every statement uses CREATE OR REPLACE, so a process that starts on an existing install
+// replaces the older guard functions with these.
 
 // guardSQL is run in one transaction. {schema} is the module's schema, quoted.
 var guardSQL = []string{
@@ -40,6 +47,9 @@ BEGIN
   END IF;
   IF NEW.matter_id IS NULL THEN
     RAISE EXCEPTION 'texting: this conversation is on a matter, so its texts are kept as records and it can''t be taken off it' USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF NEW.outside_e164 IS DISTINCT FROM OLD.outside_e164 OR NEW.number_id IS DISTINCT FROM OLD.number_id THEN
+    RAISE EXCEPTION 'texting: this conversation is on a matter, so the numbers its texts went between never change' USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
 END $$`,
@@ -56,6 +66,15 @@ BEGIN
   END IF;
   IF NEW.conversation_id IS DISTINCT FROM OLD.conversation_id THEN
     RAISE EXCEPTION 'texting: a text never moves to another conversation' USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF (NEW.direction IS DISTINCT FROM OLD.direction OR NEW.provider IS DISTINCT FROM OLD.provider
+      OR NEW.created_at IS DISTINCT FROM OLD.created_at OR NEW.received_at IS DISTINCT FROM OLD.received_at
+      OR NEW.sent_by IS DISTINCT FROM OLD.sent_by OR NEW.sent_by_user_id IS DISTINCT FROM OLD.sent_by_user_id
+      OR NEW.sent_by_module IS DISTINCT FROM OLD.sent_by_module
+      OR (NEW.provider_message_id IS DISTINCT FROM OLD.provider_message_id AND COALESCE(OLD.provider_message_id, '') <> '')
+      OR (NEW.sent_at IS DISTINCT FROM OLD.sent_at AND OLD.sent_at IS NOT NULL))
+    AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = OLD.conversation_id AND c.matter_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'texting: this text is on a matter, so who sent it, when, and how it went never change' USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
 END $$`,
@@ -81,7 +100,12 @@ BEGIN
     END IF;
   ELSIF TG_TABLE_NAME = 'media' THEN
     IF ((NEW.state IN ('expired', 'released') AND NEW.state IS DISTINCT FROM OLD.state)
-        OR (OLD.staged IS NOT NULL AND NEW.staged IS NULL AND NEW.state <> 'filed')
+        OR (OLD.staged IS NOT NULL AND NEW.staged IS NULL AND (NEW.state <> 'filed' OR OLD.state <> 'staged' OR NEW.file_id IS NULL))
+        OR (OLD.staged IS NOT NULL AND NEW.staged IS NOT NULL AND NEW.staged IS DISTINCT FROM OLD.staged)
+        OR (OLD.staged IS NULL AND NEW.staged IS NOT NULL AND OLD.state <> 'pending')
+        OR (OLD.state <> 'pending' AND (NEW.content_type IS DISTINCT FROM OLD.content_type OR NEW.file_name IS DISTINCT FROM OLD.file_name
+            OR NEW.size_bytes IS DISTINCT FROM OLD.size_bytes))
+        OR NEW.message_id IS DISTINCT FROM OLD.message_id
         OR (OLD.file_id IS NOT NULL AND NEW.file_id IS DISTINCT FROM OLD.file_id))
       AND EXISTS (SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = OLD.message_id AND c.matter_id IS NOT NULL) THEN
       RAISE EXCEPTION 'texting: a picture on a matter is kept until it is filed and never let go' USING ERRCODE = 'restrict_violation';

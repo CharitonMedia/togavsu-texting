@@ -224,7 +224,8 @@ func (s *Server) filePicture(ctx context.Context, tok, matter, id string) error 
 	var state, name, ct string
 	var data []byte
 	var tries int
-	if err := conn.QueryRowContext(ctx, `SELECT state,file_name,content_type,staged,file_attempts FROM media WHERE id=$1`, id).Scan(&state, &name, &ct, &data, &tries); err != nil {
+	var maybeFiled bool
+	if err := conn.QueryRowContext(ctx, `SELECT state,file_name,content_type,staged,file_attempts,maybe_filed FROM media WHERE id=$1`, id).Scan(&state, &name, &ct, &data, &tries, &maybeFiled); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -237,12 +238,19 @@ func (s *Server) filePicture(ctx context.Context, tok, matter, id string) error 
 		return err
 	}
 	fileID := ""
-	if tries > zero {
+	if tries > zero && maybeFiled {
 		// An earlier try may have reached the core before its answer was lost.
-		fileID, err = s.alreadyFiled(ctx, tok, matter, originReceived, hashOf(string(data)))
+		fileID, err = s.alreadyFiled(ctx, tok, matter, originReceived, hashOf(string(data)), name)
 	}
 	if err == nil && fileID == "" {
+		if _, err = conn.ExecContext(ctx, `UPDATE media SET maybe_filed=true WHERE id=$1`, id); err != nil {
+			return err
+		}
 		fileID, err = s.publishRecord(ctx, tok, "media:"+id, matter, name, ct, originReceived, data)
+		if err != nil {
+			// Only a try whose answer may have been lost can have filed a copy.
+			_, _ = conn.ExecContext(ctx, `UPDATE media SET maybe_filed=$2 WHERE id=$1`, id, mayHaveFiled(err))
+		}
 	}
 	if err != nil {
 		s.c.Log.Printf("texting: filing picture %s waits: %s", id, filingCode(err))

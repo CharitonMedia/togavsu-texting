@@ -2,7 +2,6 @@ package texting
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -168,7 +167,7 @@ func (s *Server) assignPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
-	d := pageData{Title: "Assign to a matter", Viewer: v, Conv: &cv, Choices: &ch, RequestKey: newKey(), Links: []link{{Href: pagePath("/conversations/"+c.ID, v.Token), Text: "Back to the conversation"}}}
+	d := pageData{Title: "Assign to a matter", Viewer: v, Conv: &cv, Choices: &ch, Links: []link{{Href: pagePath("/conversations/"+c.ID, v.Token), Text: "Back to the conversation"}}}
 	s.render(w, "assign", d)
 }
 
@@ -192,9 +191,8 @@ func (s *Server) apiMatterChoices(w http.ResponseWriter, r *http.Request, v view
 // and pictures there as records.
 func (s *Server) apiAssignMatter(w http.ResponseWriter, r *http.Request, v viewer) {
 	var in struct {
-		MatterID   string `json:"matter_id"`
-		ContactID  string `json:"contact_id"`
-		RequestKey string `json:"request_key"`
+		MatterID  string `json:"matter_id"`
+		ContactID string `json:"contact_id"`
 	}
 	if err := s.readInput(r, &in); err != nil {
 		s.fail(w, r, err)
@@ -287,12 +285,16 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	if in.MessageID != "" && in.RequestKey != "" {
-		var gone bool
-		if err := s.c.DB.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM messages WHERE id=$1 AND conversation_id=$2)`, in.MessageID, c.ID).Scan(&gone); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// A repeated post of a text delete that already went is answered as done, but only
+		// to the person who sent it with the same request_key. Any other text id, person or
+		// key gets not found.
+		var mine bool
+		if err := s.c.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM deleted_messages WHERE id=$1 AND conversation_id=$2 AND request_key=$3 AND user_id=$4)
+			AND NOT EXISTS (SELECT 1 FROM messages WHERE id=$1)`, in.MessageID, c.ID, in.RequestKey, v.UserID).Scan(&mine); err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		if gone {
+		if mine {
 			s.done(w, r, http.StatusOK, map[string]any{"deleted": zero}, "That text is already deleted.",
 				[]link{{Href: pagePath("/conversations/"+c.ID, v.Token), Text: "Back to the conversation"}})
 			return

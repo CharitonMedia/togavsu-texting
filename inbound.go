@@ -413,10 +413,26 @@ func (s *Server) applyStatus(ctx context.Context, tx *sql.Tx, msgID, eventID str
 	if in.Cost != nil && strings.TrimSpace(*in.Cost) != "" {
 		cost = strings.TrimSpace(*in.Cost)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE messages SET status=$2,error_code=COALESCE($3,error_code),error_text=COALESCE($4,error_text),
+	// A late or out-of-order status that isn't final (queued, sent) never replaces a final
+	// one (delivered, failed, undelivered); the full order stays in status_events.
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET status=CASE WHEN status IN ('delivered','failed','undelivered') AND $2 NOT IN ('delivered','failed','undelivered') THEN status ELSE $2 END,
+		error_code=COALESCE($3,error_code),error_text=COALESCE($4,error_text),
 		cost=COALESCE($5::numeric,cost),currency=COALESCE($6,currency),updated_at=$7 WHERE id=$1`,
 		msgID, in.Status, in.ErrorCode, in.ErrorText, cost, in.Currency, s.now()); err != nil {
 		return false, err
+	}
+	marks, err := sentLinkMarks(ctx, tx, msgID)
+	if err != nil {
+		return false, err
+	}
+	if holdsMarkedLink(in.CarrierRecord, marks) {
+		// As with the send answer: a filed record can never change, and a share link
+		// opens the client's file, so a record that still holds one isn't kept.
+		s.c.Log.Printf("texting: message.status %s: the provider's carrier record held a share link Texting sent, so it is stored as null", eventID)
+		if _, err := tx.ExecContext(ctx, `UPDATE status_events SET carrier_note=$2 WHERE id=$1`, evID, carrierWithheld); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	return true, s.storeCarrier(ctx, tx, msgID, carrierStatus, evID, in.CarrierRecord)
 }

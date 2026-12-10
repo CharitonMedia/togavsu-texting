@@ -391,7 +391,7 @@ func TestItem3AssignToMatterAsBrowser(t *testing.T) {
 		t.Fatalf("matters page: %s", matters.Body)
 	}
 	af := findForm(t, fs, "/api/conversations/"+conv+"/assign-matter")
-	if af.Fields.Get("matter_id") != w.Matter || af.Fields.Get("contact_id") != w.Avery || af.Fields.Get("request_key") == "" {
+	if af.Fields.Get("matter_id") != w.Matter || af.Fields.Get("contact_id") != w.Avery || af.Fields.Has("request_key") {
 		t.Fatalf("assign form %v", af.Fields)
 	}
 	staff := k.As(coretest.Staff)

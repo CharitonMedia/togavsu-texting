@@ -32,7 +32,7 @@ func (s *Server) routes() []route {
 		{Method: "POST", Path: "/api/conversations/{id}/send", Summary: "Send a text on a conversation (body, file_ids, snippet_id, confirm_quiet, send_key)", h: s.apiSend},
 		{Method: "POST", Path: "/api/conversations/{id}/link", Summary: "Link a conversation to a contact and matter (matter_id, contact_id); same as assign-matter", h: s.apiLink},
 		{Method: "GET", Path: "/api/conversations/{id}/matter-choices", Summary: "Contacts and matters a conversation can be assigned to (contact_id, contact_q to search contacts, q to search matters)", h: s.apiMatterChoices},
-		{Method: "POST", Path: "/api/conversations/{id}/assign-matter", Summary: "Assign a conversation on no matter to a matter (matter_id, contact_id, request_key). Every text and picture on it is filed on the matter as a record, and the conversation can't move again", h: s.apiAssignMatter},
+		{Method: "POST", Path: "/api/conversations/{id}/assign-matter", Summary: "Assign a conversation on no matter to a matter (matter_id, contact_id). Every text and picture on it is filed on the matter as a record, and the conversation can't move again", h: s.apiAssignMatter},
 		{Method: "POST", Path: "/api/conversations/{id}/delete", Summary: "Delete a text (message_id) or the whole conversation as spam, only while it is on no matter (confirm true, request_key)", h: s.apiDelete},
 		{Method: "POST", Path: "/api/conversations/{id}/assign", Summary: "Assign a conversation to a user (user_id, empty to clear)", h: s.apiAssign},
 		{Method: "POST", Path: "/api/conversations/{id}/done", Summary: "Mark a conversation done", h: s.apiDone},

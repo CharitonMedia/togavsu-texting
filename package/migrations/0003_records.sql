@@ -6,6 +6,11 @@
 -- sent_at is when the provider took an outbound text; the outbound filing wait counts from it.
 ALTER TABLE messages ADD COLUMN sent_at timestamptz;
 
+-- A mark for each share link Texting sent with a text (its first bytes, length and
+-- SHA-256, never the link), so a later message.status whose carrier record still holds
+-- one is stored as null, as the send answer is.
+ALTER TABLE messages ADD COLUMN share_link_marks jsonb NOT NULL DEFAULT '[]';
+
 -- One file filed on the matter: the text itself (seq 0) or a later status update (seq 1 on).
 -- content is frozen when it is first built, so a retry files the same bytes.
 CREATE TABLE record_files (
@@ -28,6 +33,9 @@ CREATE TABLE record_files (
   -- last_code is the kind of the last failure: 'refused' when the core refused Texting's
   -- own token (a walled matter), so the frequent retry leaves it for a viewer.
   last_code text NOT NULL DEFAULT '',
+  -- maybe_filed is true while a try to file it may have reached the core without its
+  -- answer coming back; only then does the next try look for that earlier copy.
+  maybe_filed boolean NOT NULL DEFAULT false,
   UNIQUE (message_id, seq),
   UNIQUE (file_id),
   CONSTRAINT record_files_kind CHECK (kind IN ('text', 'update')),
@@ -59,6 +67,8 @@ CREATE TABLE status_events (
 CREATE INDEX status_events_message ON status_events (message_id, created_at);
 -- A message.status delivery worked twice (its inbox row replayed after a later step
 -- failed) adds its status once.
+-- Statuses not yet in a record file, for the pass that files those left on a filed text.
+CREATE INDEX status_events_unfiled ON status_events (message_id) WHERE record_file_id IS NULL;
 CREATE UNIQUE INDEX status_events_event ON status_events (message_id, event_id) WHERE source = 'event' AND event_id <> '';
 
 -- A message.status for a provider message id Texting doesn't hold yet: it came before the
@@ -91,10 +101,13 @@ CREATE TABLE carrier_records (
   CONSTRAINT carrier_records_kind CHECK (kind IN ('received', 'send', 'status'))
 );
 CREATE INDEX carrier_records_message ON carrier_records (message_id, created_at);
+CREATE INDEX carrier_records_unfiled ON carrier_records (message_id) WHERE record_file_id IS NULL;
 
 -- Tries to file a picture as a record; after the first, a try first looks for a copy an
 -- earlier try may have filed before its answer was lost.
 ALTER TABLE media ADD COLUMN file_attempts integer NOT NULL DEFAULT 0;
+-- As record_files.maybe_filed: a try may have reached the core without its answer.
+ALTER TABLE media ADD COLUMN maybe_filed boolean NOT NULL DEFAULT false;
 
 -- Whether Texting still owes the provider its media_filed word for a picture: 'owed' once
 -- the bytes are saved in Texting, 'done' once the provider answered ok (or offers no
@@ -106,6 +119,16 @@ CREATE INDEX media_provider_confirm ON media (provider_confirm) WHERE provider_c
 -- request_key, same person) is answered as done. Anyone else gets not found.
 CREATE TABLE deleted_conversations (
   id TEXT PRIMARY KEY,
+  deleted_at timestamptz NOT NULL,
+  user_id text NOT NULL DEFAULT '',
+  request_key text NOT NULL
+);
+
+-- One text deleted as spam by hand with a request key, so the same person's repeat of
+-- that request is answered as done. Anyone else, and any other id, gets not found.
+CREATE TABLE deleted_messages (
+  id TEXT PRIMARY KEY,
+  conversation_id text NOT NULL,
   deleted_at timestamptz NOT NULL,
   user_id text NOT NULL DEFAULT '',
   request_key text NOT NULL

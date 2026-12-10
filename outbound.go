@@ -478,6 +478,18 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 		}
 		media = append(media, link)
 	}
+	if len(media) > zero {
+		// Each link is kept only as a mark (its first bytes, which name no file, its length
+		// and its SHA-256), so a later message.status whose carrier record still holds one
+		// can be told apart without the link itself being stored.
+		raw, err := json.Marshal(linkMarks(media))
+		if err != nil {
+			return "", err
+		}
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET share_link_marks=share_link_marks||$2::jsonb WHERE id=$1`, msgID, string(raw)); err != nil {
+			return "", err
+		}
+	}
 	var out struct {
 		ProviderMessageID string          `json:"provider_message_id"`
 		Status            string          `json:"status"`
@@ -529,23 +541,101 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 // the text: in its JSON as written, in any string value once decoded, or in its decoded
 // payload, as written, JSON-escaped or URL-encoded.
 func holdsLink(raw json.RawMessage, links []string) bool {
-	if len(links) == zero || isNull(raw) {
+	forms := linkForms(links)
+	if len(forms) == zero {
 		return false
 	}
+	return scanRecord(raw, func(text string) bool {
+		for _, f := range forms {
+			if strings.Contains(text, f) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// linkForms is every way a share link can be written in a carrier record: as written,
+// JSON-escaped, with escaped slashes, and query- or path-escaped.
+func linkForms(links []string) []string {
 	forms := []string{}
+	seen := map[string]bool{}
 	for _, l := range links {
 		if l == "" {
 			continue
 		}
 		esc, _ := json.Marshal(l)
-		forms = append(forms, l, strings.Trim(string(esc), `"`), strings.ReplaceAll(l, "/", `\/`), url.QueryEscape(l), url.PathEscape(l))
-	}
-	has := func(text string) bool {
-		for _, f := range forms {
-			if f != "" && strings.Contains(text, f) {
-				return true
+		for _, f := range []string{l, strings.Trim(string(esc), `"`), strings.ReplaceAll(l, "/", `\/`), url.QueryEscape(l), url.PathEscape(l)} {
+			if f != "" && !seen[f] {
+				seen[f] = true
+				forms = append(forms, f)
 			}
 		}
+	}
+	return forms
+}
+
+// linkMark stands for one form of a share link Texting sent: its first bytes, its length
+// and the SHA-256 of the whole form. It can't be turned back into the link.
+type linkMark struct {
+	Prefix string `json:"p"`
+	Len    int    `json:"n"`
+	SHA256 string `json:"h"`
+}
+
+func linkMarks(links []string) []linkMark {
+	out := []linkMark{}
+	for _, f := range linkForms(links) {
+		if len(f) <= linkMarkPrefix {
+			continue
+		}
+		out = append(out, linkMark{Prefix: f[:linkMarkPrefix], Len: len(f), SHA256: hashOf(f)})
+	}
+	return out
+}
+
+// sentLinkMarks reads the marks of every share link Texting sent with a text.
+func sentLinkMarks(ctx context.Context, q dbExec, msgID string) ([]linkMark, error) {
+	var raw string
+	if err := q.QueryRowContext(ctx, `SELECT share_link_marks::text FROM messages WHERE id=$1`, msgID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var marks []linkMark
+	if err := json.Unmarshal([]byte(raw), &marks); err != nil {
+		return nil, err
+	}
+	return marks, nil
+}
+
+// holdsMarkedLink is holdsLink for a link known only by its marks: each place a mark's
+// first bytes appear is hashed over the mark's length and compared.
+func holdsMarkedLink(raw json.RawMessage, marks []linkMark) bool {
+	if len(marks) == zero {
+		return false
+	}
+	return scanRecord(raw, func(text string) bool {
+		for _, m := range marks {
+			from := zero
+			for {
+				i := strings.Index(text[from:], m.Prefix)
+				if i < zero {
+					break
+				}
+				at := from + i
+				if at+m.Len <= len(text) && hashOf(text[at:at+m.Len]) == m.SHA256 {
+					return true
+				}
+				from = at + one
+			}
+		}
+		return false
+	})
+}
+
+// scanRecord says whether has finds something in a carrier record: in its JSON as
+// written, in any string value once decoded, or in its decoded payload_base64.
+func scanRecord(raw json.RawMessage, has func(string) bool) bool {
+	if isNull(raw) {
 		return false
 	}
 	if has(string(raw)) {
