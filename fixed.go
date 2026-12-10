@@ -150,4 +150,7 @@ const (
 	coreConflict = "conflict"
 	// codeConversationChanged refuses a send whose conversation or text changed under it.
 	codeConversationChanged = "conversation_changed"
+	// codeTextChanged answers a hand-over of a text that left the status its caller found
+	// it in, with no provider message id (notHandedOver).
+	codeTextChanged = "text_changed"
 )

@@ -934,8 +934,11 @@ func (s *Server) insertOut(ctx context.Context, o outText, conv convRow, status,
 
 // deliver hands one stored text to its provider. The provider's request_id is the
 // message id, so a retry never sends twice. from is the status the caller found the text
-// in; a text that has left it since (a scheduled reminder cancelled because the reminder
-// moved, say) isn't handed over, and its status now is returned.
+// in; a text that has left it since isn't handed over. When the provider already took it
+// (it has a provider message id), its status now is returned with no error. Otherwise
+// (a scheduled reminder cancelled because the reminder moved, a first try that failed
+// meanwhile) the answer is an error, so no caller counts it as released or sent
+// (notHandedOver).
 func (s *Server) deliver(ctx context.Context, msgID, tok, from string) (string, error) {
 	var convID, body string
 	if err := s.c.DB.QueryRowContext(ctx, `SELECT conversation_id,body FROM messages WHERE id=$1`, msgID).Scan(&convID, &body); err != nil {
@@ -956,7 +959,7 @@ func (s *Server) deliver(ctx context.Context, msgID, tok, from string) (string, 
 	if n, err := r.RowsAffected(); err != nil {
 		return "", err
 	} else if n == int64(zero) {
-		return s.takenStatus(ctx, msgID)
+		return s.notHandedOver(ctx, msgID, from)
 	}
 	media := []string{}
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT file_id FROM media WHERE message_id=$1 AND direction='out' AND file_id IS NOT NULL ORDER BY created_at,id`, msgID)
@@ -1266,6 +1269,32 @@ func (s *Server) failSend(ctx context.Context, msgID, code, msg string, cause er
 	return statusFailed, &inputError{Status: http.StatusBadGateway, Code: code, Msg: msg, Retry: retry}
 }
 
+// notHandedOver answers deliver for a text that was no longer in the status from when it
+// was to be handed over. A text the provider already took (it has a provider message id)
+// went: its status is the answer, with no error. Any other text didn't go from this call,
+// so the answer is a conflict, never a success: a held text cancelled after the release
+// listed it isn't counted as released, and a reminder whose text failed meanwhile isn't
+// recorded as sent. The conflict is marked Retry while the text may still go: it failed
+// (a repeat can send it, under the usual checks) or another call is handing it over now
+// (a repeat then reads the answer that call stores).
+func (s *Server) notHandedOver(ctx context.Context, msgID, from string) (string, error) {
+	var status, providerID string
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT status,COALESCE(provider_message_id,'') FROM messages WHERE id=$1`, msgID).Scan(&status, &providerID); err != nil {
+		return "", err
+	}
+	if providerID != "" {
+		return status, nil
+	}
+	s.c.Log.Printf("texting: text %s wasn't handed over: it is %s now, not %s", msgID, status, from)
+	retry := status == statusFailed || status == statusSending
+	msg := "The text changed before it was handed to the provider (it is " + status + " now), so it wasn't sent."
+	if retry {
+		msg += " It can be tried again."
+	}
+	return "", &inputError{Status: http.StatusConflict, Code: codeTextChanged, Msg: msg, Retry: retry,
+		Extra: map[string]any{"message_id": msgID, "status": status}}
+}
+
 // takenStatus is the status of a text the provider has already taken, for a try that
 // found it so: it isn't handed over again or marked failed.
 func (s *Server) takenStatus(ctx context.Context, msgID string) (string, error) {
@@ -1418,8 +1447,10 @@ func (s *Server) sendDue(ctx context.Context) error {
 		if !on(values, "texting_on") {
 			continue
 		}
-		// A text that may already have gone goes back to failed:no_answer first, so the
-		// opt-out cancel below never takes its "may have been sent" note away.
+		// A text that may already have gone leaves the queue first (failed:no_answer, or the
+		// status its provider gave when the provider took it), so the opt-out cancel below
+		// never takes its "may have been sent" note away or cancels a text that went, and
+		// a text the provider took isn't listed again on every pass.
 		if kept, err := s.keepQueuedMaybeSent(ctx, d.id, statusScheduled); err != nil {
 			return err
 		} else if kept {
@@ -1430,7 +1461,7 @@ func (s *Server) sendDue(ctx context.Context) error {
 			if state == consentOptedOut {
 				code = "opted_out"
 			}
-			if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_code=$4,error_text=$2,updated_at=$3 WHERE id=$1 AND status='scheduled' AND COALESCE(error_code,'')<>'no_answer'`, d.id, "The number opted out or has no consent on record.", s.now(), code); err != nil {
+			if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='cancelled',error_code=$4,error_text=$2,updated_at=$3 WHERE id=$1 AND status='scheduled' AND COALESCE(error_code,'')<>'no_answer' AND provider_message_id IS NULL`, d.id, "The number opted out or has no consent on record.", s.now(), code); err != nil {
 				return err
 			}
 			continue
@@ -1505,14 +1536,34 @@ func (s *Server) moveQueued(ctx context.Context, values map[string]string, linke
 	return id, err
 }
 
-// keepQueuedMaybeSent sets a held or scheduled text (status) that may already have reached
-// its provider (codeNoAnswer, no provider message id) back to failed, with no hold reason
-// or send time, so it is filed once with the note that it may have been sent. It says
-// whether it did. Every queue runs it before anything else touches such a text: an
-// opt-out cancel or a quiet-hours reschedule would lose the note or hand it over later
-// with no 7-day check.
+// keepQueuedMaybeSent takes a held or scheduled text (status) out of its queue when it
+// may already have gone, and says whether it did. Every queue runs it before anything else
+// touches such a text: an opt-out cancel or a reminder's cancel would lose its "may have
+// been sent" note or mark a text that went as cancelled, a quiet-hours reschedule would
+// hand it over later with no 7-day check, and deliver never hands over a text the provider
+// already took, so it would stay queued and be listed on every pass.
+//
+// A text the provider already took (it has a provider message id) gets the status its
+// provider's answers give (providerStatusSQL), with no hold reason or send time; a
+// "may have been sent" or "try again" mark no longer holds and is cleared, as recordSend
+// clears it. A text that may have reached its provider with no answer back (codeNoAnswer,
+// no provider message id) goes back to failed, so it is filed once with the note that it
+// may have been sent.
 func (s *Server) keepQueuedMaybeSent(ctx context.Context, msgID, status string) (bool, error) {
-	r, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status='failed',hold_reason='',send_at=NULL,error_text=$3,updated_at=$4
+	r, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET status=`+providerStatusSQL+`,hold_reason='',send_at=NULL,updated_at=$3,
+		error_code=CASE WHEN error_code IN ($4,$5,$6) THEN `+providerErrorSQL+` ELSE error_code END,
+		error_text=CASE WHEN error_code IN ($4,$5,$6) THEN `+providerErrorTextSQL+` ELSE error_text END
+		WHERE id=$1 AND status=$2 AND provider_message_id IS NOT NULL`, msgID, status, s.now(), codeNoAnswer, codeUnavailable, codeShareLinkUnavailable)
+	if err != nil {
+		return false, err
+	}
+	if n, err := r.RowsAffected(); err != nil {
+		return false, err
+	} else if n > int64(zero) {
+		s.c.Log.Printf("texting: text %s was %s, but the provider already took it, so it takes the status the provider gave", msgID, status)
+		return true, nil
+	}
+	r, err = s.c.DB.ExecContext(ctx, `UPDATE messages SET status='failed',hold_reason='',send_at=NULL,error_text=$3,updated_at=$4
 		WHERE id=$1 AND status=$2 AND error_code=$5 AND provider_message_id IS NULL`, msgID, status, noAnswerNote, s.now(), codeNoAnswer)
 	if err != nil {
 		return false, err
@@ -1527,6 +1578,23 @@ func (s *Server) keepQueuedMaybeSent(ctx context.Context, msgID, status string) 
 	s.c.Log.Printf("texting: text %s may already have been sent, so it isn't handed over again", msgID)
 	return true, nil
 }
+
+// providerStatusSQL is the status a messages row ($1 is its id) takes from its provider's
+// answers, as recordSend and applyStatus set it: the latest final status (delivered,
+// failed, undelivered), else the latest message.status, else the send answer's status,
+// else queued.
+const providerStatusSQL = `COALESCE(
+		(SELECT se.status FROM status_events se WHERE se.message_id=$1 AND se.status IN ('delivered','failed','undelivered') ORDER BY se.created_at DESC,se.id DESC LIMIT 1),
+		(SELECT se.status FROM status_events se WHERE se.message_id=$1 AND se.source='event' ORDER BY se.created_at DESC,se.id DESC LIMIT 1),
+		(SELECT se.status FROM status_events se WHERE se.message_id=$1 AND se.source='send' ORDER BY se.created_at DESC,se.id DESC LIMIT 1),
+		'queued')`
+
+// providerErrorSQL and providerErrorTextSQL are the error a message.status gave the row
+// ($1), the latest one, or null.
+const (
+	providerErrorSQL     = `(SELECT se.error_code FROM status_events se WHERE se.message_id=$1 AND se.source='event' AND se.error_code IS NOT NULL ORDER BY se.created_at DESC,se.id DESC LIMIT 1)`
+	providerErrorTextSQL = `(SELECT se.error_text FROM status_events se WHERE se.message_id=$1 AND se.source='event' AND se.error_code IS NOT NULL ORDER BY se.created_at DESC,se.id DESC LIMIT 1)`
+)
 
 // writeTimeline adds texting.message_in or texting.message_out to the matter's timeline.
 // A walled matter refuses the module's own token; the event waits for someone inside the
