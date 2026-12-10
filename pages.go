@@ -21,6 +21,7 @@ func (s *Server) base(ctx context.Context, v viewer, title string) (pageData, er
 	d.TextingOff = !on(values, "texting_on")
 	d.NoProvider = len(linked) == zero
 	d.SecureNote = values["secure_warning_text"]
+	d.UnlinkedDays = values["unlinked_text_days"]
 	return d, nil
 }
 

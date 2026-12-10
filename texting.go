@@ -126,6 +126,8 @@ func (s *Server) Tick(ctx context.Context) {
 		{"scheduled texts", s.sendDue},
 		{"reminders", s.runReminders},
 		{"pictures", s.expireMedia},
+		{"records", s.fileDue},
+		{"daily", s.daily},
 		{"cleanup", s.pruneInbox},
 	} {
 		if err := step.fn(ctx); err != nil {

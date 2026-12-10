@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -459,56 +457,6 @@ func (s *Server) writeEvent(ctx context.Context, tok, action, recordID, matterID
 		"action": action, "record_type": "texting_message", "record_id": recordID,
 		"summary": summary, "client_visible": false, "matter_id": matterID,
 	}, nil)
-}
-
-// stageAndPublish uploads data and files it on matterID as a core file.
-func (s *Server) stageAndPublish(ctx context.Context, tok, matterID, name, mediaType string, data []byte) (string, error) {
-	sum := sha256.Sum256(data)
-	var up struct {
-		ID         string `json:"id"`
-		ChunkBytes int    `json:"chunk_size_bytes"`
-	}
-	if err := s.call(ctx, http.MethodPost, "/api/v1/file-uploads", tok, map[string]any{
-		"file_name": name, "size_bytes": len(data), "sha256": hex.EncodeToString(sum[:]),
-		"media_type": mediaType, "matter_id": matterID,
-	}, &up); err != nil {
-		return "", err
-	}
-	chunk := up.ChunkBytes
-	if chunk < one {
-		chunk = len(data)
-	}
-	for off := 0; off < len(data); off += chunk {
-		end := off + chunk
-		if end > len(data) {
-			end = len(data)
-		}
-		hdr := map[string]string{
-			"Content-Type":  "application/octet-stream",
-			"Content-Range": "bytes " + strconv.Itoa(off) + "-" + strconv.Itoa(end-one) + "/" + strconv.Itoa(len(data)),
-		}
-		resp, err := s.request(ctx, http.MethodPut, "/api/v1/file-uploads/"+url.PathEscape(up.ID), tok, hdr, bytes.NewReader(data[off:end]))
-		if err != nil {
-			return "", err
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-			return "", &apiError{Code: "upload_failed", Message: "Togavsu refused part of the upload.", Status: resp.StatusCode}
-		}
-	}
-	if err := s.call(ctx, http.MethodPost, "/api/v1/file-uploads/"+url.PathEscape(up.ID)+"/complete", tok, nil, nil); err != nil {
-		return "", err
-	}
-	var f struct {
-		ID string `json:"id"`
-	}
-	if err := s.call(ctx, http.MethodPost, "/api/v1/files", tok, map[string]any{
-		"upload_id": up.ID, "matter_id": matterID, "name": name,
-	}, &f); err != nil {
-		return "", err
-	}
-	return f.ID, nil
 }
 
 type firmProfile struct {

@@ -44,6 +44,9 @@ type fault struct {
 	method, path string
 	skip, left   int
 	status       int
+	// lose passes the request to the core and then answers status anyway, as when the
+	// core did the work and the answer was lost on the way back.
+	lose bool
 }
 
 func newFutureCore(t *testing.T, coreURL string) *futureCore {
@@ -90,6 +93,14 @@ func (f *futureCore) failNext(method, path string, skip, n, status int) {
 	f.mu.Unlock()
 }
 
+// loseNext lets n requests for method and path reach the core, then answers each with
+// status as if the answer was lost.
+func (f *futureCore) loseNext(method, path string, n, status int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{method: method, path: path, left: n, status: status, lose: true})
+	f.mu.Unlock()
+}
+
 // goneMatter makes the core answer not found for the matter to everyone, the module's own
 // principal included, as it does for a matter it has deleted. The row stays in core.matters
 // because Texting's links hold it until the release.
@@ -120,6 +131,10 @@ func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
 			continue
 		}
 		ft.left--
+		if ft.lose {
+			rec := httptest.NewRecorder()
+			httputil.NewSingleHostReverseProxy(f.core).ServeHTTP(rec, r)
+		}
 		code := "unavailable"
 		if ft.status == http.StatusNotFound {
 			code = "not_found"

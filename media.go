@@ -109,8 +109,10 @@ func itoa(n int) string {
 	return string(b)
 }
 
-// fileStaged files a linked conversation's staged pictures as core files on its matter.
-// A walled matter refuses the module's own token; they wait for a viewer inside the wall.
+// fileStaged files a linked conversation's staged pictures as core record files on its
+// matter, so nobody can change or delete them. A walled matter refuses the module's own
+// token; they wait for a viewer inside the wall, and a try whose answer was lost is found
+// on the matter rather than filed twice.
 func (s *Server) fileStaged(ctx context.Context, tok, convID string) {
 	var matter string
 	if err := s.c.DB.QueryRowContext(ctx, `SELECT COALESCE(matter_id,'') FROM conversations WHERE id=$1`, convID).Scan(&matter); err != nil || matter == "" {
@@ -134,12 +136,16 @@ func (s *Server) fileStaged(ctx context.Context, tok, convID string) {
 	}
 	rows.Close()
 	for _, st := range list {
-		fileID, err := s.stageAndPublish(withRequestID(ctx, "media:"+st.id), tok, matter, st.name, st.ct, st.data)
+		fileID, err := s.alreadyFiled(ctx, tok, matter, st.name, hashOf(string(st.data)))
+		if err == nil && fileID == "" {
+			fileID, err = s.publishRecord(ctx, tok, "media:"+st.id, matter, st.name, st.ct, originReceived, st.data)
+		}
 		if err != nil {
-			s.c.Log.Printf("texting: filing picture %s waits: %s", st.id, errCode(err))
+			s.c.Log.Printf("texting: filing picture %s waits: %s", st.id, filingCode(err))
+			_, _ = s.c.DB.ExecContext(ctx, `UPDATE media SET detail=$2,updated_at=$3 WHERE id=$1 AND state='staged'`, st.id, "Not filed yet. "+filingReason(err), s.now())
 			continue
 		}
-		_, _ = s.c.DB.ExecContext(ctx, `UPDATE media SET state='filed',file_id=$2,staged=NULL,detail='',updated_at=$3 WHERE id=$1`, st.id, fileID, s.now())
+		_, _ = s.c.DB.ExecContext(ctx, `UPDATE media SET state='filed',file_id=$2,staged=NULL,detail='',updated_at=$3 WHERE id=$1 AND state='staged'`, st.id, fileID, s.now())
 	}
 }
 
@@ -151,8 +157,9 @@ func errCode(err error) string {
 	return "error"
 }
 
-// expireMedia deletes staged pictures older than unmatched_media_days; the conversation
-// shows "Picture expired" in their place.
+// expireMedia deletes staged pictures older than unmatched_media_days on conversations
+// that are on no matter; the conversation shows "Picture expired" in their place. A
+// picture on a matter is never deleted: it waits until it can be filed.
 func (s *Server) expireMedia(ctx context.Context) error {
 	values, _, err := s.settings(withSettingsCache(ctx))
 	if err != nil {
@@ -162,7 +169,8 @@ func (s *Server) expireMedia(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.c.DB.ExecContext(ctx, `UPDATE media SET state='expired',staged=NULL,detail=$2,updated_at=$3 WHERE state='staged' AND staged_at < $1`,
+	_, err = s.c.DB.ExecContext(ctx, `UPDATE media SET state='expired',staged=NULL,detail=$2,updated_at=$3 WHERE state='staged' AND staged_at < $1
+		AND message_id IN (SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.matter_id IS NULL)`,
 		s.now().AddDate(zero, zero, -days), pictureExpired, s.now())
 	return err
 }
@@ -229,11 +237,24 @@ func (s *Server) matterFiles(ctx context.Context, tok, matter string, sharedOnly
 	return out, nil
 }
 
-// releaseFile drops Texting's link to a trashed file so the core can purge it.
+// releaseFile drops Texting's link to a trashed file so the core can purge it, but only
+// for a picture or attachment on a conversation that is on no matter. A text's pictures
+// and files on a matter are kept with the text.
 func (s *Server) releaseFile(ctx context.Context, fileID string) (int64, error) {
-	res, err := s.c.DB.ExecContext(ctx, `UPDATE media SET file_id=NULL,state='released',detail='Released for purge',updated_at=$2 WHERE file_id=$1`, fileID, s.now())
+	var kept int
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM media md JOIN messages m ON m.id=md.message_id JOIN conversations c ON c.id=m.conversation_id
+		WHERE md.file_id=$1 AND c.matter_id IS NOT NULL)+(SELECT COUNT(*) FROM record_files WHERE file_id=$1)`, fileID).Scan(&kept); err != nil {
+		return int64(zero), err
+	}
+	if kept > zero {
+		return int64(zero), errFileKept
+	}
+	res, err := s.c.DB.ExecContext(ctx, `UPDATE media SET file_id=NULL,state='released',detail='Released for purge',updated_at=$2 WHERE file_id=$1
+		AND message_id IN (SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.matter_id IS NULL)`, fileID, s.now())
 	if err != nil {
 		return int64(zero), err
 	}
 	return res.RowsAffected()
 }
+
+var errFileKept = conflict("kept_as_record", "That file belongs to a text on a matter, and texts on a matter are kept as records with their pictures and files, so Texting keeps its link to it.")

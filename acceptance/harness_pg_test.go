@@ -44,6 +44,12 @@ const (
 	firmNumberA  = "+15555550150"
 	firmNumberB  = "+15555550160"
 	averyHomeNum = "+15555550109"
+
+	// providerToken is a synthetic provider credential the fixture slips into a carrier
+	// record's headers. It must never reach a table, file, page or log.
+	providerToken = "synthetic-provider-token-7f3a91"
+	// carrierSig is the fixture carrier's signature header value, which is kept as evidence.
+	carrierSig = "synthetic-carrier-signature-5c2e"
 )
 
 type kit struct {
@@ -289,7 +295,16 @@ func (k *kit) installProvider(id string) *fakeProvider {
 				}
 				f.sends = append(f.sends, sent{NumberID: in.NumberID, To: in.To, Body: in.Body, Media: in.Media})
 				f.next++
-				answer := map[string]any{"provider_message_id": fmt.Sprintf("%s-out-%d", id, f.next), "status": "queued"}
+				pmid := fmt.Sprintf("%s-out-%d", id, f.next)
+				// The carrier's answer echoes the media links, as some carriers do, and the
+				// fixture adds a credential header the contract forbids, so Texting's cleaning
+				// is tested (sms.provider.v1 Carrier records).
+				echo, _ := json.Marshal(map[string]any{"data": map[string]any{"id": pmid, "text": in.Body, "to": in.To, "media_urls": in.Media}})
+				answer := map[string]any{"provider_message_id": pmid, "status": "queued", "carrier_record": map[string]any{
+					"source": "api_response", "received_at": time.Now().UTC().Format(time.RFC3339), "signature_verified": false,
+					"headers":        map[string]string{"content-type": "application/json", "x-request-id": "req-" + pmid, "authorization": "Bearer " + providerToken},
+					"payload_base64": base64.StdEncoding.EncodeToString(echo),
+				}}
 				f.answers[env.RequestID] = answer
 				if f.lost > 0 {
 					f.lost--
@@ -383,8 +398,33 @@ func (k *kit) received(provider, msgID, from, body string, media ...string) {
 	k.push(provider, "message.received", uuid(), map[string]any{
 		"provider": provider, "provider_message_id": msgID, "provider_number_id": f.numberID(),
 		"from_e164": from, "to_e164": f.number, "body": body, "media_refs": media,
-		"received_at": time.Now().UTC().Format(time.RFC3339),
+		"received_at":    time.Now().UTC().Format(time.RFC3339),
+		"carrier_record": webhookRecord(map[string]any{"event_type": "message.received", "id": msgID, "from": from, "text": body}),
 	})
+}
+
+// webhookRecord is a carrier webhook as a provider passes it on: the carrier's own body
+// bytes, signed, with its signature and time headers.
+func webhookRecord(payload any) map[string]any {
+	raw, _ := json.Marshal(payload)
+	return map[string]any{
+		"source": "webhook", "received_at": time.Now().UTC().Format(time.RFC3339), "signature_verified": true,
+		"headers": map[string]string{"content-type": "application/json", "telnyx-signature-ed25519": carrierSig,
+			"telnyx-timestamp": fmt.Sprint(time.Now().Unix())},
+		"payload_base64": base64.StdEncoding.EncodeToString(raw),
+	}
+}
+
+// status sends a message.status for a sent text, with a carrier record and status_at.
+func (k *kit) status(provider, providerMsgID, status string, extra map[string]any) {
+	k.t.Helper()
+	data := map[string]any{"provider_message_id": providerMsgID, "status": status,
+		"status_at": time.Now().UTC().Format(time.RFC3339), "error_code": nil, "error_text": nil, "cost": nil, "currency": nil,
+		"carrier_record": webhookRecord(map[string]any{"event_type": "message.finalized", "id": providerMsgID, "status": status})}
+	for key, v := range extra {
+		data[key] = v
+	}
+	k.push(provider, "message.status", uuid(), data)
 }
 
 func (k *kit) tick() {

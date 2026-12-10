@@ -301,6 +301,10 @@ type pageData struct {
 	Body         string
 	ConfirmQuiet bool
 	Quiet        string
+	Choices      *assignChoices
+	Target       *messageView
+	RequestKey   string
+	UnlinkedDays string
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {

@@ -90,7 +90,28 @@ repository). A contract below can't loosen them.
   code from this folder and signed with the real broker signatures (`modulekit.SignWebhookSenderHeaders`,
   `coretest.ReadDelivery`); the fixture never ships.
 
-Where a contract below makes an exception to one of these rules, it says so and names the only field it covers.
+## Exceptions
+
+A contract makes an exception to these rules only where this list names it, and only for the field named. The
+contract's own file repeats the exception and its limits.
+
+- **sms.provider.v1, No secrets in bodies:** each entry in send's `media` is a CORE-44 file share link, a signed
+  URL.
+- **sms.provider.v1, No secrets in bodies:** `carrier_record` in send's result and in message.received and
+  message.status carries the carrier's own body bytes (`payload_base64`) and its signature and time headers
+  (`headers`), kept as evidence of the delivery. It never holds a credential.
+- **sms.provider.v1, Request envelope:** after a provider deletes a file following a successful media answer, a
+  replay of that media call's `request_id` answers `expired` instead of the saved result.
+- **sms.send.v1, Response envelope:** the `quiet_hours` error carries `message_id` and `send_at` beside `code`
+  and `message`.
+- **sms.send.v1, Shared error codes:** on a send with no context token, `not_allowed` refers to the calling
+  module's service principal rather than a viewer.
+- **payment.plans.v1, No secrets in bodies:** `authorization_url` in the results of create_plan and
+  update_method, the address of the provider's own authorization page. No payment token, card number or bank
+  account number crosses this contract: the payer enters payment details only on that page, and the provider
+  reports the result in its events.
+
+## Contracts
 
 | Contract | Provider | Consumers | Cardinality |
 | --- | --- | --- | --- |

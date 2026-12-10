@@ -4,7 +4,10 @@
 {{range .Messages}}<article class="msg {{.Direction}}"><p class="meta">{{if eq .Direction "in"}}Client{{else if .SentByName}}{{.SentByName}}{{else}}Firm{{end}} · {{when .At}} · {{.Status}}{{if .HoldReason}} ({{if eq .HoldReason "no_consent"}}waiting for consent{{else}}waiting for quiet hours to end{{end}}){{end}}{{if .SendAt}} · sends {{when .SendAt}}{{end}}</p>
 {{if .Body}}<p>{{.Body}}</p>{{end}}
 {{range .Media}}<p class="media">{{.Name}}{{if eq .State "staged"}} (filed when the conversation is linked to a matter){{end}}{{if .Detail}} · {{.Detail}}{{end}}</p>{{end}}
-{{if .ErrorText}}<p class="error">{{.ErrorText}}</p>{{end}}</article>{{else}}<p class="empty">No texts yet.</p>{{end}}
+{{if .ErrorText}}<p class="error">{{.ErrorText}}</p>{{end}}
+{{if eq .Filing "filed"}}<p class="filed">Filed on the matter: <a href="/files/{{.FiledFileID}}" target="_top">{{.FiledName}}</a></p>{{else if eq .Filing "not_filed"}}<p class="notice">Not filed yet: {{.FilingReason}}</p>{{end}}
+{{range .StatusUpdates}}{{if .Filed}}<p class="filed">Status update filed on the matter: <a href="/files/{{.FileID}}" target="_top">{{.Name}}</a></p>{{else}}<p class="notice">Status update not filed yet: {{if .Reason}}{{.Reason}}{{else}}Texting is filing it now.{{end}}</p>{{end}}{{end}}
+{{if not $.Conv.MatterID}}<p><a href="{{page (print "/conversations/" $.Conv.ID "/delete?message_id=" .ID)}}">Delete as spam</a></p>{{end}}</article>{{else}}<p class="empty">No texts yet.</p>{{end}}
 </section>
 {{with .Consent}}<h2>Consent</h2><p>{{if eq .State "opted_in"}}Agreed to texts{{if .How}}: {{.How}}{{end}}{{if .By}} · recorded by {{.By}}{{end}}{{else if eq .State "opted_out"}}Opted out by texting STOP. Nobody can text this number until the client texts START.{{else}}No consent on record.{{end}}</p>{{end}}
 {{if and .Consent (ne .Consent.State "opted_out") (ne .Consent.State "opted_in")}}
@@ -15,11 +18,16 @@
 {{if and .Consent (eq .Consent.State "opted_out")}}<p class="notice">This number opted out, so the compose box is closed.</p>
 {{else if eq .Conv.State "not_client"}}<p class="note">This conversation is marked not client business. Link it to a matter to text from it.</p>
 {{else}}<h2>Send a text</h2><form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/send">{{template "auth" .}}{{template "compose" .}}<button>Send</button></form>{{end}}
-{{if not .Conv.MatterID}}<h2>Link to a matter</h2>
+{{if not .Conv.MatterID}}<h2>Assign to matter</h2>
+<p class="note">This conversation is on no matter. Assign it to file every text and picture on the matter as a record. Texts still on no matter after {{.UnlinkedDays}} days are deleted as spam.</p>
+<p><a class="button" href="{{page (print "/conversations/" .Conv.ID "/assign-matter")}}">Assign to matter</a></p>
+<h2>Link to a matter</h2>
 {{if .Candidates}}{{range .Candidates}}<h3>{{.ContactName}}</h3>{{$c := .ContactID}}{{range .Matters}}<form method="post" action="{{prefix}}/api/conversations/{{$.Conv.ID}}/link">{{template "auth" $}}<input type="hidden" name="matter_id" value="{{.ID}}"><input type="hidden" name="contact_id" value="{{$c}}"><button>Link to {{.Label}}</button></form>{{else}}<p class="note">No open matter for {{.ContactName}}.</p>{{end}}{{end}}
 {{else}}<p class="note">No contact has this number.</p>{{end}}
 <h2>New contact from this number</h2><form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/new-contact">{{template "auth" .}}<label>First name <input name="given_name"></label><label>Last name <input name="family_name"></label><button>Make contact</button></form>
 {{if ne .Conv.State "not_client"}}<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/not-client">{{template "auth" .}}<button>Not client business</button></form>{{end}}
+<h2>Spam</h2><p><a href="{{page (print "/conversations/" .Conv.ID "/delete")}}">Delete the whole conversation as spam</a></p>
+{{else}}<p class="note">These texts are kept on the matter as records and can't be deleted.</p>
 {{end}}
 <h2>Assign</h2><form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/assign">{{template "auth" .}}<label>Assign to <select name="user_id"><option value="">Nobody</option>{{$a := .Conv.AssignedID}}{{range .Users}}<option value="{{.ID}}"{{if eq .ID $a}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button>Assign</button></form>
 {{if or (eq .Conv.State "done") (eq .Conv.State "not_client")}}<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/reopen">{{template "auth" .}}<button>Reopen</button></form>{{else}}<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/done">{{template "auth" .}}<button>Mark done</button></form>{{end}}

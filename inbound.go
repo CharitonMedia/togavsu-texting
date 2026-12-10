@@ -21,6 +21,8 @@ type receivedText struct {
 	Body             string   `json:"body"`
 	MediaRefs        []string `json:"media_refs"`
 	ReceivedAt       string   `json:"received_at"`
+	// CarrierRecord is the carrier's webhook as the provider received it; missing means null.
+	CarrierRecord json.RawMessage `json:"carrier_record"`
 }
 
 // onReceived files one inbound text: number, conversation, message, keywords and consent,
@@ -90,6 +92,9 @@ func (s *Server) fileInbound(ctx context.Context, conv, from, provider string, i
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET unread_count=unread_count+1,last_message_at=$2,updated_at=$2,
 		state=CASE WHEN state='done' THEN CASE WHEN matter_id IS NULL THEN 'triage' ELSE 'open' END ELSE state END WHERE id=$1`, conv, now); err != nil {
+		return "", err
+	}
+	if err := s.storeCarrier(ctx, tx, msgID, carrierReceived, "", "", in.CarrierRecord); err != nil {
 		return "", err
 	}
 	for _, ref := range in.MediaRefs {
@@ -174,6 +179,11 @@ func (s *Server) finishInbound(ctx context.Context, conv, msgID, provider string
 	}
 	if err := s.fetchMedia(ctx, msgID, provider); err != nil {
 		return err
+	}
+	// The text is filed on its matter as a record now that its pictures are in. A filing
+	// that fails stays queued with its reason and is tried again; it doesn't hold up the rest.
+	if err := s.fileMessage(ctx, "", msgID); err != nil {
+		s.c.Log.Printf("texting: filing text %s waits: %s", msgID, filingCode(err))
 	}
 	s.writeTimeline(ctx, "", msgID)
 	s.notifyIn(ctx, conv, msgID)
@@ -317,13 +327,18 @@ func (s *Server) setConsentQ(ctx context.Context, q dbExec, e164, state, source,
 type statusUpdate struct {
 	ProviderMsgID string  `json:"provider_message_id"`
 	Status        string  `json:"status"`
+	StatusAt      *string `json:"status_at"`
 	ErrorCode     *string `json:"error_code"`
 	ErrorText     *string `json:"error_text"`
 	Cost          *string `json:"cost"`
 	Currency      *string `json:"currency"`
+	// CarrierRecord is the carrier's status webhook; missing means null.
+	CarrierRecord json.RawMessage `json:"carrier_record"`
 }
 
-// onStatus records a provider's delivery status and cost, then recounts the month.
+// onStatus records a provider's delivery status and cost, then recounts the month. Every
+// status is kept in the text's history with its carrier record, and a text on a matter is
+// filed, or gets a status update record, once it is due. A status never removes a text.
 func (s *Server) onStatus(ctx context.Context, it inboxItem) error {
 	var in statusUpdate
 	if err := json.Unmarshal(it.Payload, &in); err != nil {
@@ -338,15 +353,38 @@ func (s *Server) onStatus(ctx context.Context, it inboxItem) error {
 	if in.Cost != nil && strings.TrimSpace(*in.Cost) != "" {
 		cost = strings.TrimSpace(*in.Cost)
 	}
+	statusAt := ""
+	if in.StatusAt != nil {
+		statusAt = strings.TrimSpace(*in.StatusAt)
+	}
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var msgID string
 	var created sql.NullTime
-	err := s.c.DB.QueryRowContext(ctx, `UPDATE messages SET status=$3,error_code=COALESCE($4,error_code),error_text=COALESCE($5,error_text),
-		cost=COALESCE($6::numeric,cost),currency=COALESCE($7,currency),updated_at=$8 WHERE provider=$1 AND provider_message_id=$2 RETURNING created_at`,
-		it.Sender, in.ProviderMsgID, in.Status, in.ErrorCode, in.ErrorText, cost, in.Currency, s.now()).Scan(&created)
+	err = tx.QueryRowContext(ctx, `UPDATE messages SET status=$3,error_code=COALESCE($4,error_code),error_text=COALESCE($5,error_text),
+		cost=COALESCE($6::numeric,cost),currency=COALESCE($7,currency),updated_at=$8 WHERE provider=$1 AND provider_message_id=$2 RETURNING id,created_at`,
+		it.Sender, in.ProviderMsgID, in.Status, in.ErrorCode, in.ErrorText, cost, in.Currency, s.now()).Scan(&msgID, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	evID, err := s.addStatus(ctx, tx, msgID, statusFromEvent, it.EventID, in.Status, statusAt, in.ErrorCode, in.ErrorText, in.Cost, in.Currency)
+	if err != nil {
+		return err
+	}
+	if err := s.storeCarrier(ctx, tx, msgID, carrierStatus, evID, it.ID, in.CarrierRecord); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := s.fileMessage(ctx, "", msgID); err != nil {
+		s.c.Log.Printf("texting: filing text %s waits: %s", msgID, filingCode(err))
 	}
 	return s.recountUsage(ctx, created.Time)
 }

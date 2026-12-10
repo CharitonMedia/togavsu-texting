@@ -35,9 +35,38 @@ and takes the caller's id only from `X-Togavsu-Sender`.
     "<RFC 3339>"`, the time the text will go. The text is already queued and goes then with no further call.
   - `texting_off`: texting is turned off or no provider is linked.
 
-  `not_allowed` is returned when the context token's viewer can't see the matter, including a matter walled
-  from them. A contact that isn't on the matter is `invalid_input`.
+  `not_allowed` is returned when the send's caller (see "Who the send acts as") can't see the matter, including
+  a matter walled from it. A contact that isn't on the matter is `invalid_input`.
+
+## Who the send acts as
+
+A context token is optional.
+
+- **With a context token.** When a staff user's action starts the send, such as a staff resend of a signing
+  link, the consumer sends that viewer's context, and texting reads the matter and contact with it. The viewer's
+  roles and matter walls apply, and `not_allowed` means that viewer can't see the matter.
+- **Without a context token.** An automated send, such as a signing reminder lawpay-docuseal sends on its own
+  schedule (PRD 11.5), acts as the calling module's service principal, and the core's walls apply to that
+  principal. Every module service principal sits outside every matter wall, so texting checks the matter and
+  contact with a service read under its own bearer and no context token, which sees what the caller's principal
+  would see. A matter or contact that read can't see answers `not_allowed`, and nothing is sent.
+
+Consent, opt-out and quiet hours apply the same way to both.
 
 ## Events
 
 None.
+
+## Named additions
+
+These go beyond PRD 8.3, and each is named here so both sides build the same thing.
+
+- **`to_e164` and `not_contact_number`.** The optional input `to_e164` and the error `not_contact_number` are
+  additions to PRD 8.3. They carry the signer's `phone_e164` from signature.request.v1 (PRD 11.7), so a signing
+  link can go to the number the signer was given rather than the contact's mobile.
+- **`quiet_hours` error fields.** The `quiet_hours` error carries `message_id` and `send_at` beside `code` and
+  `message`. This is an exception to the shared response envelope and covers only those two fields of this one
+  error. PRD 8.3 asks for the time the text will go (`send_at`); `message_id` lets the consumer find the queued
+  text in texting's log.
+- **`not_allowed` without a context token.** The shared code means the context token's viewer may not do this.
+  Here it also covers the calling module's service principal on a send with no context token.

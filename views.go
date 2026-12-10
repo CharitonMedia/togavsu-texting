@@ -54,6 +54,23 @@ type messageView struct {
 	SentByName string      `json:"sent_by_name,omitempty"`
 	At         time.Time   `json:"created_at"`
 	Media      []mediaView `json:"media"`
+	// Filing is "filed" once the text is a record file on its matter, "not_filed" while it
+	// waits (FilingReason says why), and empty for a text that is never filed: one on no
+	// matter, or one that never reached the provider.
+	Filing        string      `json:"filing,omitempty"`
+	FiledFileID   string      `json:"filed_file_id,omitempty"`
+	FiledName     string      `json:"filed_name,omitempty"`
+	FilingReason  string      `json:"filing_reason,omitempty"`
+	StatusUpdates []filedFile `json:"status_updates,omitempty"`
+	providerID    string
+}
+
+// filedFile is a record file Texting filed on the matter.
+type filedFile struct {
+	FileID string `json:"file_id,omitempty"`
+	Name   string `json:"name"`
+	Filed  bool   `json:"filed"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type candidate struct {
@@ -392,8 +409,8 @@ func (s *Server) visibleConv(ctx context.Context, v viewer, id string) (convRow,
 }
 
 func (s *Server) messages(ctx context.Context, tok, convID string) ([]messageView, error) {
-	rows, err := s.c.DB.QueryContext(ctx, `SELECT id,direction,body,kind,status,hold_reason,send_at,COALESCE(error_text,''),sent_by,COALESCE(sent_by_user_id,''),COALESCE(sent_by_module,''),created_at
-		FROM messages WHERE conversation_id=$1 ORDER BY created_at,id`, convID)
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT id,direction,body,kind,status,hold_reason,send_at,COALESCE(error_text,''),sent_by,COALESCE(sent_by_user_id,''),COALESCE(sent_by_module,''),created_at,
+		COALESCE(provider_message_id,'') FROM messages WHERE conversation_id=$1 ORDER BY created_at,id`, convID)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +421,7 @@ func (s *Server) messages(ctx context.Context, tok, convID string) ([]messageVie
 		var m messageView
 		var sendAt sql.NullTime
 		var uid, mod string
-		if err := rows.Scan(&m.ID, &m.Direction, &m.Body, &m.Kind, &m.Status, &m.HoldReason, &sendAt, &m.ErrorText, &m.SentBy, &uid, &mod, &m.At); err != nil {
+		if err := rows.Scan(&m.ID, &m.Direction, &m.Body, &m.Kind, &m.Status, &m.HoldReason, &sendAt, &m.ErrorText, &m.SentBy, &uid, &mod, &m.At, &m.providerID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -453,7 +470,75 @@ func (s *Server) messages(ctx context.Context, tok, convID string) ([]messageVie
 			out[i].Media = append(out[i].Media, mv)
 		}
 	}
-	return out, mrows.Err()
+	if err := mrows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.filingInfo(ctx, convID, out, index)
+}
+
+// filingInfo says for each text whether it is filed on the matter, with a link, or why
+// it isn't yet.
+func (s *Server) filingInfo(ctx context.Context, convID string, out []messageView, index map[string]int) error {
+	var matter string
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT COALESCE(matter_id,'') FROM conversations WHERE id=$1`, convID).Scan(&matter); err != nil || matter == "" {
+		return err
+	}
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT r.message_id,r.seq,r.state,COALESCE(r.file_id,''),r.name,r.last_error FROM record_files r JOIN messages m ON m.id=r.message_id
+		WHERE m.conversation_id=$1 ORDER BY r.message_id,r.seq`, convID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var msg, state, file, name, reason string
+		var seq int
+		if err := rows.Scan(&msg, &seq, &state, &file, &name, &reason); err != nil {
+			return err
+		}
+		i, ok := index[msg]
+		if !ok {
+			continue
+		}
+		m := &out[i]
+		if seq != zero {
+			m.StatusUpdates = append(m.StatusUpdates, filedFile{FileID: file, Name: name, Filed: state == recordFiled, Reason: reason})
+			continue
+		}
+		seen[msg] = true
+		if state == recordFiled {
+			m.Filing, m.FiledFileID, m.FiledName = recordFiled, file, name
+			continue
+		}
+		m.Filing, m.FilingReason = "not_filed", reason
+		if reason == "" {
+			m.FilingReason = "Texting is filing it now."
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	hours := ""
+	for i := range out {
+		m := &out[i]
+		if seen[m.ID] || (m.Direction == "out" && m.providerID == "") {
+			continue
+		}
+		m.Filing = "not_filed"
+		if m.Direction == "in" {
+			m.FilingReason = "It's filed once its pictures are fetched from the provider."
+			continue
+		}
+		if hours == "" {
+			values, _, err := s.settings(ctx)
+			if err != nil {
+				return err
+			}
+			hours = values["outbound_file_hours"]
+		}
+		m.FilingReason = "It's filed when the provider reports it delivered or failed, or " + hours + " hours after it was sent."
+	}
+	return nil
 }
 
 // candidates are the contacts holding the number and their open matters, read with the

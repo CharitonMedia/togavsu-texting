@@ -1,0 +1,10 @@
+{{define "delete"}}{{template "head" .}}
+{{with .Conv}}<p>{{if .ContactName}}{{.ContactName}} · {{end}}{{.Display}}</p>{{end}}
+{{if .Target}}<p>Delete this text and its pictures as spam? This can't be undone.</p>
+{{with .Target}}<article class="msg {{.Direction}}"><p class="meta">{{when .At}}</p>{{if .Body}}<p>{{.Body}}</p>{{end}}{{range .Media}}<p class="media">{{.Name}}</p>{{end}}</article>{{end}}
+<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/delete">{{template "auth" .}}<input type="hidden" name="message_id" value="{{.Target.ID}}"><input type="hidden" name="confirm" value="true"><input type="hidden" name="request_key" value="{{.RequestKey}}">
+<button>Delete this text</button></form>
+{{else}}<p>Delete this whole conversation, every text and picture on it, as spam? This can't be undone. A STOP from this number stays on record.</p>
+<form method="post" action="{{prefix}}/api/conversations/{{.Conv.ID}}/delete">{{template "auth" .}}<input type="hidden" name="confirm" value="true"><input type="hidden" name="request_key" value="{{.RequestKey}}">
+<button>Delete the conversation</button></form>{{end}}
+{{template "foot" .}}{{end}}

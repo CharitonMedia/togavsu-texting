@@ -3,6 +3,7 @@ package texting
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -351,7 +352,7 @@ func (s *Server) conversationFor(ctx context.Context, values map[string]string, 
 	other, err := s.getMatter(ctx, o.Token, c.MatterID)
 	if err != nil {
 		if isRefused(err) {
-			return convRow{}, filedOn{}, conflict("filed_elsewhere", "This number's texts are filed on another matter you can't see, so the text wasn't sent. Someone who works on that matter can move the conversation.")
+			return convRow{}, filedOn{}, conflict("filed_elsewhere", "This number's texts are filed on another matter you can't see, so the text wasn't sent. Texts on a matter stay on it, so ask someone who works on that matter to send it.")
 		}
 		return convRow{}, filedOn{}, err
 	}
@@ -477,8 +478,15 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 		media = append(media, link)
 	}
 	var out struct {
-		ProviderMessageID string `json:"provider_message_id"`
-		Status            string `json:"status"`
+		ProviderMessageID string          `json:"provider_message_id"`
+		Status            string          `json:"status"`
+		CarrierRecord     json.RawMessage `json:"carrier_record"`
+	}
+	// Only hashes of the share links are kept, so a carrier record that repeats a link can
+	// have it taken out before it is stored or filed.
+	hashes := make([]string, zero, len(media))
+	for _, l := range media {
+		hashes = append(hashes, hashOf(l))
 	}
 	err = s.providerCall(ctx, conv.Provider, "send", msgID, map[string]any{
 		"provider_number_id": conv.ProviderNumberID, "to_e164": conv.Outside, "body": body, "media": media,
@@ -499,15 +507,52 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 	default:
 		status = statusQueued
 	}
-	if _, err := s.c.DB.ExecContext(ctx, `UPDATE messages SET provider_message_id=$2,status=$3,hold_reason='',updated_at=$4 WHERE id=$1`, msgID, out.ProviderMessageID, status, s.now()); err != nil {
+	if err := s.recordSend(ctx, msgID, out.ProviderMessageID, status, hashes, out.CarrierRecord); err != nil {
 		return "", err
 	}
 	if err := s.recountUsage(ctx, s.now()); err != nil {
 		// The provider has the text; the next recount picks it up.
 		s.c.Log.Printf("texting: usage after send %s: %v", msgID, err)
 	}
+	if err := s.fileMessage(ctx, tok, msgID); err != nil {
+		s.c.Log.Printf("texting: filing text %s waits: %s", msgID, filingCode(err))
+	}
 	s.writeTimeline(ctx, tok, msgID)
 	return status, nil
+}
+
+// recordSend stores the provider's answer to a send: its message id, the status, when it
+// took the text, the first status in the text's history and the carrier's answer. A
+// repeated answer for the same request adds nothing to the history.
+func (s *Server) recordSend(ctx context.Context, msgID, providerID, status string, hashes []string, carrier json.RawMessage) error {
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET provider_message_id=$2,status=$3,hold_reason='',sent_at=COALESCE(sent_at,$4),updated_at=$4 WHERE id=$1`,
+		msgID, providerID, status, s.now()); err != nil {
+		return err
+	}
+	for _, h := range hashes {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO share_link_hashes(message_id,sha256) VALUES($1,$2) ON CONFLICT DO NOTHING`, msgID, h); err != nil {
+			return err
+		}
+	}
+	var seen int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM status_events WHERE message_id=$1 AND source='send'`, msgID).Scan(&seen); err != nil {
+		return err
+	}
+	if seen == zero {
+		evID, err := s.addStatus(ctx, tx, msgID, statusFromSend, "", status, "", nil, nil, nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := s.storeCarrier(ctx, tx, msgID, carrierSend, evID, "", carrier); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Server) failSend(ctx context.Context, msgID, code, msg string, cause error) (string, error) {
@@ -673,8 +718,9 @@ func (s *Server) writeTimeline(ctx context.Context, tok, msgID string) {
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE messages SET timeline_state='written',updated_at=$2 WHERE id=$1`, msgID, s.now())
 }
 
-// catchUp writes the waiting timeline events and files the staged pictures of a linked
-// conversation, with the viewer's context so a walled matter accepts them.
+// catchUp writes the waiting timeline events, files the staged pictures and files every
+// due text of a linked conversation as a record, with the viewer's context so a walled
+// matter accepts them.
 func (s *Server) catchUp(ctx context.Context, tok, convID string) {
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT id FROM messages WHERE conversation_id=$1 AND timeline_state='pending' AND status NOT IN ('held','scheduled','cancelled','failed','sending') ORDER BY created_at`, convID)
 	if err != nil {
@@ -692,4 +738,5 @@ func (s *Server) catchUp(ctx context.Context, tok, convID string) {
 		s.writeTimeline(ctx, tok, id)
 	}
 	s.fileStaged(ctx, tok, convID)
+	s.fileConversation(ctx, tok, convID)
 }
