@@ -2,12 +2,14 @@ package texting
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"mime"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // fetchMedia gets each inbound picture through the provider's media operation, then files
@@ -112,41 +114,82 @@ func itoa(n int) string {
 // fileStaged files a linked conversation's staged pictures as core record files on its
 // matter, so nobody can change or delete them. A walled matter refuses the module's own
 // token; they wait for a viewer inside the wall, and a try whose answer was lost is found
-// on the matter rather than filed twice.
-func (s *Server) fileStaged(ctx context.Context, tok, convID string) {
-	var matter string
-	if err := s.c.DB.QueryRowContext(ctx, `SELECT COALESCE(matter_id,'') FROM conversations WHERE id=$1`, convID).Scan(&matter); err != nil || matter == "" {
-		return
+// on the matter rather than filed twice. It returns the first failure, or nil when every
+// picture it could claim is filed.
+func (s *Server) fileStaged(ctx context.Context, tok, convID string) error {
+	var matter sql.NullString
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT matter_id FROM conversations WHERE id=$1`, convID).Scan(&matter); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
 	}
-	rows, err := s.c.DB.QueryContext(ctx, `SELECT md.id,md.file_name,md.content_type,md.staged FROM media md JOIN messages m ON m.id=md.message_id
+	if !matter.Valid {
+		return nil
+	}
+	list, err := queryIDs(ctx, s.c.DB, `SELECT md.id FROM media md JOIN messages m ON m.id=md.message_id
 		WHERE m.conversation_id=$1 AND md.direction='in' AND md.state='staged' ORDER BY md.created_at,md.id`, convID)
 	if err != nil {
-		return
+		return err
 	}
-	type staged struct {
-		id, name, ct string
-		data         []byte
-	}
-	list := []staged{}
-	for rows.Next() {
-		var st staged
-		if rows.Scan(&st.id, &st.name, &st.ct, &st.data) == nil {
-			list = append(list, st)
+	var first error
+	for _, id := range list {
+		if err := s.filePicture(ctx, tok, matter.String, id); err != nil && first == nil {
+			first = err
 		}
 	}
-	rows.Close()
-	for _, st := range list {
-		fileID, err := s.alreadyFiled(ctx, tok, matter, st.name, hashOf(string(st.data)))
-		if err == nil && fileID == "" {
-			fileID, err = s.publishRecord(ctx, tok, "media:"+st.id, matter, st.name, st.ct, originReceived, st.data)
-		}
-		if err != nil {
-			s.c.Log.Printf("texting: filing picture %s waits: %s", st.id, filingCode(err))
-			_, _ = s.c.DB.ExecContext(ctx, `UPDATE media SET detail=$2,updated_at=$3 WHERE id=$1 AND state='staged'`, st.id, "Not filed yet. "+filingReason(err), s.now())
-			continue
-		}
-		_, _ = s.c.DB.ExecContext(ctx, `UPDATE media SET state='filed',file_id=$2,staged=NULL,detail='',updated_at=$3 WHERE id=$1 AND state='staged'`, st.id, fileID, s.now())
+	return first
+}
+
+// filePicture files one staged picture. Only one worker files a picture at a time: the
+// assign, the processor and two people opening the thread at once each try to claim it,
+// and the ones that don't get it leave it to the one that did.
+func (s *Server) filePicture(ctx context.Context, tok, matter, id string) error {
+	conn, err := s.c.DB.Conn(ctx)
+	if err != nil {
+		return err
 	}
+	defer conn.Close()
+	var got bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext('texting.media:'||$1))`, id).Scan(&got); err != nil {
+		return err
+	}
+	if !got {
+		return nil
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('texting.media:'||$1))`, id)
+	}()
+	var state, name, ct string
+	var data []byte
+	var tries int
+	if err := conn.QueryRowContext(ctx, `SELECT state,file_name,content_type,staged,file_attempts FROM media WHERE id=$1`, id).Scan(&state, &name, &ct, &data, &tries); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if state != mediaStaged {
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE media SET file_attempts=file_attempts+1,updated_at=$2 WHERE id=$1`, id, s.now()); err != nil {
+		return err
+	}
+	fileID := ""
+	if tries > zero {
+		// An earlier try may have reached the core before its answer was lost.
+		fileID, err = s.alreadyFiled(ctx, tok, matter, originReceived, hashOf(string(data)))
+	}
+	if err == nil && fileID == "" {
+		fileID, err = s.publishRecord(ctx, tok, "media:"+id, matter, name, ct, originReceived, data)
+	}
+	if err != nil {
+		s.c.Log.Printf("texting: filing picture %s waits: %s", id, filingCode(err))
+		_, _ = conn.ExecContext(ctx, `UPDATE media SET detail=$2,updated_at=$3 WHERE id=$1 AND state='staged'`, id, "Not filed yet. "+filingReason(err), s.now())
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE media SET state='filed',file_id=$2,staged=NULL,detail='',updated_at=$3 WHERE id=$1 AND state='staged'`, id, fileID, s.now())
+	return err
 }
 
 func errCode(err error) string {
@@ -159,7 +202,9 @@ func errCode(err error) string {
 
 // expireMedia deletes staged pictures older than unmatched_media_days on conversations
 // that are on no matter; the conversation shows "Picture expired" in their place. A
-// picture on a matter is never deleted: it waits until it can be filed.
+// picture on a matter is never deleted: it waits until it can be filed. Each conversation
+// is locked and checked again before its pictures go, as the spam sweep does, so an
+// assign that commits at the same moment either waits for this or wins and keeps them.
 func (s *Server) expireMedia(ctx context.Context) error {
 	values, _, err := s.settings(withSettingsCache(ctx))
 	if err != nil {
@@ -169,10 +214,41 @@ func (s *Server) expireMedia(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.c.DB.ExecContext(ctx, `UPDATE media SET state='expired',staged=NULL,detail=$2,updated_at=$3 WHERE state='staged' AND staged_at < $1
-		AND message_id IN (SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.matter_id IS NULL)`,
-		s.now().AddDate(zero, zero, -days), pictureExpired, s.now())
-	return err
+	cutoff := s.now().AddDate(zero, zero, -days)
+	convs, err := queryIDs(ctx, s.c.DB, `SELECT DISTINCT c.id FROM media md JOIN messages m ON m.id=md.message_id JOIN conversations c ON c.id=m.conversation_id
+		WHERE md.state='staged' AND md.staged_at < $1 AND c.matter_id IS NULL ORDER BY c.id`, cutoff)
+	if err != nil {
+		return err
+	}
+	for _, conv := range convs {
+		if err := s.expireIn(ctx, conv, cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) expireIn(ctx context.Context, convID string, cutoff time.Time) error {
+	tx, err := s.c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var matter sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT matter_id FROM conversations WHERE id=$1 FOR UPDATE`, convID).Scan(&matter); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if matter.Valid {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE media SET state='expired',staged=NULL,detail=$3,updated_at=$4 WHERE state='staged' AND staged_at < $2
+		AND message_id IN (SELECT id FROM messages WHERE conversation_id=$1)`, convID, cutoff, pictureExpired, s.now()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type coreFile struct {

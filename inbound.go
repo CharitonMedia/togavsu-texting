@@ -339,6 +339,9 @@ type statusUpdate struct {
 // onStatus records a provider's delivery status and cost, then recounts the month. Every
 // status is kept in the text's history with its carrier record, and a text on a matter is
 // filed, or gets a status update record, once it is due. A status never removes a text.
+// A status for a provider message id Texting doesn't hold yet (it came before the send
+// answer was stored) is kept and joins the text's history when the answer is stored. A
+// delivery worked a second time adds nothing.
 func (s *Server) onStatus(ctx context.Context, it inboxItem) error {
 	var in statusUpdate
 	if err := json.Unmarshal(it.Payload, &in); err != nil {
@@ -349,35 +352,32 @@ func (s *Server) onStatus(ctx context.Context, it inboxItem) error {
 	default:
 		return unprocessable("message.status has an unknown status")
 	}
-	var cost any
-	if in.Cost != nil && strings.TrimSpace(*in.Cost) != "" {
-		cost = strings.TrimSpace(*in.Cost)
-	}
-	statusAt := ""
-	if in.StatusAt != nil {
-		statusAt = strings.TrimSpace(*in.StatusAt)
+	if strings.TrimSpace(in.ProviderMsgID) == "" {
+		return unprocessable("message.status needs provider_message_id")
 	}
 	tx, err := s.c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockProviderMessage(ctx, tx, it.Sender, in.ProviderMsgID); err != nil {
+		return err
+	}
 	var msgID string
-	var created sql.NullTime
-	err = tx.QueryRowContext(ctx, `UPDATE messages SET status=$3,error_code=COALESCE($4,error_code),error_text=COALESCE($5,error_text),
-		cost=COALESCE($6::numeric,cost),currency=COALESCE($7,currency),updated_at=$8 WHERE provider=$1 AND provider_message_id=$2 RETURNING id,created_at`,
-		it.Sender, in.ProviderMsgID, in.Status, in.ErrorCode, in.ErrorText, cost, in.Currency, s.now()).Scan(&msgID, &created)
+	var created time.Time
+	err = tx.QueryRowContext(ctx, `SELECT id,created_at FROM messages WHERE provider=$1 AND provider_message_id=$2 FOR UPDATE`, it.Sender, in.ProviderMsgID).Scan(&msgID, &created)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		if _, err := tx.ExecContext(ctx, `INSERT INTO early_statuses(id,created_at,provider,provider_message_id,event_id,payload) VALUES($1,$2,$3,$4,$5,$6)
+			ON CONFLICT (provider,event_id) WHERE event_id<>'' DO NOTHING`, ids.New(), s.now(), it.Sender, in.ProviderMsgID, it.EventID, string(it.Payload)); err != nil {
+			return err
+		}
+		s.c.Log.Printf("texting: message.status %s waits for the send answer of its text", it.EventID)
+		return tx.Commit()
 	}
 	if err != nil {
 		return err
 	}
-	evID, err := s.addStatus(ctx, tx, msgID, statusFromEvent, it.EventID, in.Status, statusAt, in.ErrorCode, in.ErrorText, in.Cost, in.Currency)
-	if err != nil {
-		return err
-	}
-	if err := s.storeCarrier(ctx, tx, msgID, carrierStatus, evID, in.CarrierRecord); err != nil {
+	if _, err := s.applyStatus(ctx, tx, msgID, it.EventID, in, s.now()); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -386,7 +386,79 @@ func (s *Server) onStatus(ctx context.Context, it inboxItem) error {
 	if err := s.fileMessage(ctx, "", msgID); err != nil {
 		s.c.Log.Printf("texting: filing text %s waits: %s", msgID, filingCode(err))
 	}
-	return s.recountUsage(ctx, created.Time)
+	return s.recountUsage(ctx, created)
+}
+
+// lockProviderMessage serializes the work on one provider message id: a status that
+// arrives as the send answer is stored either finds the text or is kept for it, never
+// neither.
+func lockProviderMessage(ctx context.Context, tx *sql.Tx, provider, providerMsgID string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('texting.provider_message:'||$1||':'||$2))`, provider, providerMsgID)
+	return err
+}
+
+// applyStatus adds one message.status to a text: its history, its current status, error
+// and cost, and its carrier record. A status already in the history changes nothing, so a
+// replayed delivery never adds a second status or carrier record.
+func (s *Server) applyStatus(ctx context.Context, tx *sql.Tx, msgID, eventID string, in statusUpdate, arrived time.Time) (bool, error) {
+	statusAt := ""
+	if in.StatusAt != nil {
+		statusAt = strings.TrimSpace(*in.StatusAt)
+	}
+	evID, added, err := s.addStatus(ctx, tx, msgID, statusFromEvent, eventID, in.Status, statusAt, arrived, in.ErrorCode, in.ErrorText, in.Cost, in.Currency)
+	if err != nil || !added {
+		return false, err
+	}
+	var cost any
+	if in.Cost != nil && strings.TrimSpace(*in.Cost) != "" {
+		cost = strings.TrimSpace(*in.Cost)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET status=$2,error_code=COALESCE($3,error_code),error_text=COALESCE($4,error_text),
+		cost=COALESCE($5::numeric,cost),currency=COALESCE($6,currency),updated_at=$7 WHERE id=$1`,
+		msgID, in.Status, in.ErrorCode, in.ErrorText, cost, in.Currency, s.now()); err != nil {
+		return false, err
+	}
+	return true, s.storeCarrier(ctx, tx, msgID, carrierStatus, evID, in.CarrierRecord)
+}
+
+// applyEarly adds the statuses that came before the send answer stored the provider
+// message id, oldest first, each with the time it reached Texting. The caller holds the
+// provider message lock.
+func (s *Server) applyEarly(ctx context.Context, tx *sql.Tx, msgID, provider, providerMsgID string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id,created_at,event_id,payload FROM early_statuses WHERE provider=$1 AND provider_message_id=$2 ORDER BY created_at,id`, provider, providerMsgID)
+	if err != nil {
+		return err
+	}
+	type early struct {
+		id, event, payload string
+		at                 time.Time
+	}
+	list := []early{}
+	for rows.Next() {
+		var e early
+		if err := rows.Scan(&e.id, &e.at, &e.event, &e.payload); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, e := range list {
+		var in statusUpdate
+		if err := json.Unmarshal([]byte(e.payload), &in); err != nil {
+			return err
+		}
+		if _, err := s.applyStatus(ctx, tx, msgID, e.event, in, e.at); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM early_statuses WHERE id=$1`, e.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // recountUsage recomputes the month's counts and cost from the messages themselves, so a

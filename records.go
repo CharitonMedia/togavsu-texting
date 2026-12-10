@@ -40,6 +40,10 @@ const (
 	statusFromSend  = "send"
 	statusFromEvent = "event"
 
+	// carrierWithheld marks a send answer whose carrier record Texting stored as null
+	// because it held a share link Texting had sent.
+	carrierWithheld = "withheld"
+
 	recordMediaType = "text/plain; charset=utf-8"
 	originReceived  = "received"
 	originFirm      = "firm"
@@ -94,19 +98,26 @@ func (s *Server) storeCarrier(ctx context.Context, q dbExec, msgID, kind, status
 	return err
 }
 
-// addStatus keeps one delivery status of a text in its history.
-func (s *Server) addStatus(ctx context.Context, q dbExec, msgID, source, eventID, status, statusAt string, errCode, errText, cost, currency *string) (string, error) {
-	id := ids.New()
+// addStatus keeps one delivery status of a text in its history. arrived is when the
+// status reached Texting, and status_at is that time when the provider gave none. A
+// message.status event already in the history (its delivery worked a second time) adds
+// nothing and returns added false.
+func (s *Server) addStatus(ctx context.Context, q dbExec, msgID, source, eventID, status, statusAt string, arrived time.Time, errCode, errText, cost, currency *string) (string, bool, error) {
 	if strings.TrimSpace(statusAt) == "" {
-		statusAt = s.now().Format(time.RFC3339Nano)
+		statusAt = arrived.UTC().Format(time.RFC3339Nano)
 	}
 	var c any
 	if cost != nil && strings.TrimSpace(*cost) != "" {
 		c = strings.TrimSpace(*cost)
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO status_events(id,created_at,message_id,source,event_id,status,status_at,error_code,error_text,cost,currency)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::numeric,$11)`, id, s.now(), msgID, source, eventID, status, statusAt, errCode, errText, c, currency)
-	return id, err
+	var id string
+	err := q.QueryRowContext(ctx, `INSERT INTO status_events(id,created_at,message_id,source,event_id,status,status_at,error_code,error_text,cost,currency)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::numeric,$11) ON CONFLICT (message_id,event_id) WHERE source='event' AND event_id<>'' DO NOTHING RETURNING id`,
+		ids.New(), arrived, msgID, source, eventID, status, statusAt, errCode, errText, c, currency).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return id, err == nil, err
 }
 
 // --- When a text is filed ---
@@ -186,14 +197,21 @@ func (s *Server) fileMessage(ctx context.Context, tok, msgID string) error {
 	}
 	if f.Direction == "in" {
 		// Pictures are filed first, so the text's record names the core file each became.
-		s.fileStaged(ctx, tok, f.ConvID)
+		picErr := s.fileStaged(ctx, tok, f.ConvID)
 		var waiting int
 		if err := s.c.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM media WHERE message_id=$1 AND state IN ('pending','staged')`, msgID).Scan(&waiting); err != nil {
 			return err
 		}
 		if waiting > zero {
+			// This counts as a try of the text's record, so a text whose pictures the core
+			// keeps refusing moves to the back of the retry queue.
 			reason := "Its pictures aren't filed yet. " + s.mediaReason(ctx, msgID)
-			_, err := s.c.DB.ExecContext(ctx, `UPDATE record_files SET last_error=$2,updated_at=$3 WHERE message_id=$1 AND seq=$4 AND state='queued'`, msgID, strings.TrimSpace(reason), s.now(), zero)
+			kind := ""
+			if picErr != nil {
+				kind = failureKind(picErr)
+			}
+			_, err := s.c.DB.ExecContext(ctx, `UPDATE record_files SET last_error=$2,last_code=$3,attempts=attempts+1,last_attempt_at=$4,updated_at=$4
+				WHERE message_id=$1 AND seq=$5 AND state='queued'`, msgID, strings.TrimSpace(reason), kind, s.now(), zero)
 			if err != nil {
 				return err
 			}
@@ -314,6 +332,11 @@ func (s *Server) attempt(ctx context.Context, tok string, f textFacts, recID str
 	if state != recordQueued {
 		return nil
 	}
+	// Every try counts, a failed build included, so a record that keeps failing moves to
+	// the back of the retry queue instead of holding its place at the front.
+	if _, err := s.c.DB.ExecContext(ctx, `UPDATE record_files SET attempts=attempts+1,last_attempt_at=$2,updated_at=$2 WHERE id=$1`, recID, s.now()); err != nil {
+		return err
+	}
 	if content == nil {
 		build := s.buildText
 		if kind == recordUpdate {
@@ -334,13 +357,10 @@ func (s *Server) attempt(ctx context.Context, tok string, f textFacts, recID str
 	fileID := ""
 	if attempts > zero {
 		// An earlier try may have reached the core before its answer was lost.
-		if fileID, err = s.alreadyFiled(ctx, tok, matter, name, sum); err != nil {
+		if fileID, err = s.alreadyFiled(ctx, tok, matter, origin, sum); err != nil {
 			s.recordFailed(ctx, recID, err)
 			return err
 		}
-	}
-	if _, err := s.c.DB.ExecContext(ctx, `UPDATE record_files SET attempts=attempts+1,last_attempt_at=$2,updated_at=$2 WHERE id=$1`, recID, s.now()); err != nil {
-		return err
 	}
 	if fileID == "" {
 		if fileID, err = s.publishRecord(ctx, tok, "record:"+recID, matter, name, recordMediaType, origin, content); err != nil {
@@ -348,15 +368,28 @@ func (s *Server) attempt(ctx context.Context, tok string, f textFacts, recID str
 			return err
 		}
 	}
-	_, err = s.c.DB.ExecContext(ctx, `UPDATE record_files SET state='filed',file_id=$2,filed_at=$3,last_error='',updated_at=$3 WHERE id=$1 AND state='queued'`, recID, fileID, s.now())
+	_, err = s.c.DB.ExecContext(ctx, `UPDATE record_files SET state='filed',file_id=$2,filed_at=$3,last_error='',last_code='',updated_at=$3 WHERE id=$1 AND state='queued'`, recID, fileID, s.now())
 	return err
 }
 
-// recordFailed keeps the reason a record isn't filed yet. It never holds a token or a link.
+// recordFailed keeps the reason a record isn't filed yet, and whether the core refused
+// Texting's own token. It never holds a token or a link.
 func (s *Server) recordFailed(ctx context.Context, recID string, cause error) {
 	reason := filingReason(cause)
 	s.c.Log.Printf("texting: record %s not filed yet: %s", recID, filingCode(cause))
-	_, _ = s.c.DB.ExecContext(ctx, `UPDATE record_files SET last_error=$2,updated_at=$3 WHERE id=$1 AND state='queued'`, recID, reason, s.now())
+	_, _ = s.c.DB.ExecContext(ctx, `UPDATE record_files SET last_error=$2,last_code=$3,updated_at=$4 WHERE id=$1 AND state='queued'`, recID, reason, failureKind(cause), s.now())
+}
+
+// codeRefused marks a failure where the core refused Texting (a walled matter): only a
+// viewer inside the wall can file it.
+const codeRefused = "refused"
+
+func failureKind(err error) string {
+	code := filingCode(err)
+	if code == "forbidden" || code == "not_found" || isRefused(err) {
+		return codeRefused
+	}
+	return code
 }
 
 func filingCode(err error) string {
@@ -416,23 +449,26 @@ func (s *Server) publishRecord(ctx context.Context, tok, key, matter, name, medi
 	return pub.ID, nil
 }
 
-// alreadyFiled finds a record file an earlier try put on the matter: the same name and
-// the same bytes, and not already Texting's for another text or picture.
-func (s *Server) alreadyFiled(ctx context.Context, tok, matter, name, sum string) (string, error) {
-	rows, err := s.coreList(ctx, "/api/v1/files?matter_id="+url.QueryEscape(matter)+"&q="+url.QueryEscape(name), tok)
+// alreadyFiled finds a record file an earlier try put on the matter: a record file with
+// the same origin and the same bytes (sha256) that isn't already Texting's for another text
+// or picture. It goes by the bytes, never the name, so a copy someone renamed since is
+// still found. The core's file list doesn't give sha256, so each candidate's versions are
+// read; candidates are only unclaimed record files of that origin.
+func (s *Server) alreadyFiled(ctx context.Context, tok, matter, origin, sum string) (string, error) {
+	rows, err := s.coreList(ctx, "/api/v1/files?matter_id="+url.QueryEscape(matter), tok)
 	if err != nil {
 		return "", err
 	}
 	for _, raw := range rows {
 		var f struct {
 			ID     string `json:"id"`
-			Name   string `json:"name"`
+			Origin string `json:"origin"`
 			Record bool   `json:"record"`
 		}
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return "", err
 		}
-		if f.Name != name || !f.Record {
+		if !f.Record || f.Origin != origin {
 			continue
 		}
 		var claimed int
@@ -749,16 +785,16 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 	line := func(parts ...string) { b.WriteString(strings.Join(parts, "") + "\n") }
 	line()
 	line("Delivery status history", since)
-	statuses, err := tx.QueryContext(ctx, `SELECT id,source,status,status_at,created_at,COALESCE(error_code,''),COALESCE(error_text,''),COALESCE(cost::text,''),COALESCE(currency,'')
+	statuses, err := tx.QueryContext(ctx, `SELECT id,source,status,status_at,created_at,COALESCE(error_code,''),COALESCE(error_text,''),COALESCE(cost::text,''),COALESCE(currency,''),carrier_note
 		FROM status_events WHERE record_file_id=$1 ORDER BY created_at,id`, recID)
 	if err != nil {
 		return err
 	}
 	n := zero
 	for statuses.Next() {
-		var id, src, st, at, code, text, cost, cur string
+		var id, src, st, at, code, text, cost, cur, note string
 		var arrived time.Time
-		if err := statuses.Scan(&id, &src, &st, &at, &arrived, &code, &text, &cost, &cur); err != nil {
+		if err := statuses.Scan(&id, &src, &st, &at, &arrived, &code, &text, &cost, &cur, &note); err != nil {
 			statuses.Close()
 			return err
 		}
@@ -772,6 +808,9 @@ func (s *Server) freeze(ctx context.Context, f textFacts, recID, name string, b 
 			costText = trimCost(cost) + " " + orNone(cur)
 		}
 		carrier := "null (the provider passed on none)"
+		if note == carrierWithheld {
+			carrier = "null (the provider passed one on, but it held a file share link Texting sent with the text, so Texting didn't keep it)"
+		}
 		if k, ok := byEvent[id]; ok {
 			carrier = "carrier record " + itoa(k) + " below"
 		}
@@ -974,28 +1013,29 @@ func (s *Server) fileDue(ctx context.Context) error {
 }
 
 // retryQueued tries again the texts whose records aren't filed, least recently tried
-// first; limit 0 means all of them.
+// first; limit 0 means all of them. Every try sets last_attempt_at, so one that keeps
+// failing moves to the back. The frequent pass (limit above 0) also passes by records the
+// core refused to Texting's own token (a walled matter): only someone inside the wall can
+// file them, and they are filed when such a person opens the conversation or assigns it.
+// The once-a-day pass (limit 0) still tries them, in case the wall is gone.
 func (s *Server) retryQueued(ctx context.Context, limit int) {
 	ctx = withSettingsCache(ctx)
-	q := `SELECT message_id FROM record_files WHERE state='queued' GROUP BY message_id ORDER BY MIN(COALESCE(last_attempt_at,created_at)),message_id`
+	q := `SELECT message_id FROM record_files WHERE state='queued' GROUP BY message_id`
 	args := []any{}
 	if limit > zero {
-		q += ` LIMIT $1`
+		q += ` HAVING bool_or(last_code <> $1)`
+		args = append(args, codeRefused)
+	}
+	q += ` ORDER BY MIN(COALESCE(last_attempt_at,created_at)),message_id`
+	if limit > zero {
+		q += ` LIMIT $2`
 		args = append(args, limit)
 	}
-	rows, err := s.c.DB.QueryContext(ctx, q, args...)
+	list, err := queryIDs(ctx, s.c.DB, q, args...)
 	if err != nil {
 		s.c.Log.Printf("texting: retry filing: %v", err)
 		return
 	}
-	list := []string{}
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			list = append(list, id)
-		}
-	}
-	rows.Close()
 	for _, id := range list {
 		if err := s.fileMessage(ctx, "", id); err != nil {
 			s.c.Log.Printf("texting: filing text %s waits: %s", id, filingCode(err))
@@ -1035,7 +1075,9 @@ var errKeptAsRecord = conflict("kept_as_record", "This conversation is on a matt
 // deleteUnlinked deletes one message, or the whole conversation when msgID is "", but
 // only while the conversation is on no matter. The conversation row is locked, so a link
 // made at the same moment waits and then finds nothing, or wins and the delete is refused.
-func (s *Server) deleteUnlinked(ctx context.Context, convID, msgID string) (int, error) {
+// A whole conversation deleted with a request key leaves a mark, so the same person's
+// repeat of that request is answered as done.
+func (s *Server) deleteUnlinked(ctx context.Context, convID, msgID, userID, requestKey string) (int, error) {
 	tx, err := s.c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return zero, err
@@ -1070,6 +1112,12 @@ func (s *Server) deleteUnlinked(ctx context.Context, convID, msgID string) (int,
 	if msgID == "" {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM conversations WHERE id=$1 AND matter_id IS NULL`, convID); err != nil {
 			return zero, err
+		}
+		if requestKey != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO deleted_conversations(id,deleted_at,user_id,request_key) VALUES($1,$2,$3,$4)
+				ON CONFLICT (id) DO NOTHING`, convID, s.now(), userID, requestKey); err != nil {
+				return zero, err
+			}
 		}
 	}
 	return len(msgs), tx.Commit()

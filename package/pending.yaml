@@ -11,3 +11,9 @@ pending:
   - runtime: texting.phone_lookup
     core: CORE-43
     reason: The matcher finds contacts by number through the contacts list filter; CORE-43's lookup-phone endpoint replaces it once the core serves it.
+  - runtime: texting.record_files
+    core: [REC-01, REC-02]
+    reason: Filing each text as a permanent record file with its transmission data needs the core's record files (core PR 186, branch claude/togavsu-b3-file-records). The pinned core has no record files, so texts wait in the filing queue until the core serves them.
+  - runtime: texting.upload_idempotency
+    core: core Idempotency-Key on file uploads
+    reason: The core doesn't yet replay POST /api/v1/files for a repeated Idempotency-Key, so after a lost upload answer Texting looks for its earlier copy by origin and sha256 before it files again.

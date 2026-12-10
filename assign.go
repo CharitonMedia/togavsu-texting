@@ -249,14 +249,28 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	ctx := r.Context()
 	id := r.PathValue("id")
-	if in.RequestKey != "" {
-		// A repeated post of a delete that already went is answered as done.
-		if _, err := s.loadConv(ctx, id); err != nil && in.MessageID == "" {
+	if in.RequestKey != "" && in.MessageID == "" {
+		// A repeated post of a delete that already went is answered as done, but only to
+		// the person who sent it with the same request_key. Anyone else, and any id that
+		// never was a conversation, gets not found.
+		if _, err := s.loadConv(ctx, id); err != nil {
 			var ie *inputError
-			if errors.As(err, &ie) && ie.Code == "not_found" {
-				s.done(w, r, http.StatusOK, map[string]any{"deleted": zero}, "Those texts are already deleted.", nil)
+			if !errors.As(err, &ie) || ie.Code != "not_found" {
+				s.fail(w, r, err)
 				return
 			}
+			var mine bool
+			if err := s.c.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM deleted_conversations WHERE id=$1 AND request_key=$2 AND user_id=$3)`,
+				id, in.RequestKey, v.UserID).Scan(&mine); err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			if !mine {
+				s.fail(w, r, notFound())
+				return
+			}
+			s.done(w, r, http.StatusOK, map[string]any{"deleted": zero}, "Those texts are already deleted.", nil)
+			return
 		}
 	}
 	c, _, err := s.visibleConv(ctx, v, id)
@@ -284,7 +298,7 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request, v viewer) {
 			return
 		}
 	}
-	n, err := s.deleteUnlinked(ctx, c.ID, in.MessageID)
+	n, err := s.deleteUnlinked(ctx, c.ID, in.MessageID, v.UserID, in.RequestKey)
 	if err != nil {
 		s.fail(w, r, err)
 		return

@@ -15,7 +15,9 @@ deleted. Every text sent or received on a matter is filed in full on the matter 
 record file, with its delivery history and every carrier record the provider passed on.
 Texts on no matter can be deleted as spam, and are deleted automatically
 unlinked_text_days (default 30) after they arrived. Each conversation on no matter has
-an Assign to matter button. The section "Texts kept as records" in docs/SPEC.md has the
+an Assign to matter button. Postgres triggers that Texting installs refuse any delete or
+change of a text on a matter, whatever runs the SQL; one effect is that the core can't
+merge a matter that holds texts. The section "Texts kept as records" in docs/SPEC.md has the
 design.
 
 Record filing builds against the core's record file support, which isn't in the

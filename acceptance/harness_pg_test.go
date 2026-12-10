@@ -180,6 +180,9 @@ type fakeProvider struct {
 	// answers holds each send's answer by request_id: a provider sends once per request_id
 	// and repeats the first answer (sms.provider.v1 and the shared request envelope rule).
 	answers map[string]map[string]any
+	// echo makes the send answer's carrier record keep the media links, as a faulty
+	// provider that forgot to remove them would.
+	echo bool
 }
 
 // failSends makes the next n sends answer unavailable and send nothing.
@@ -304,6 +307,9 @@ func (k *kit) installProvider(id string) *fakeProvider {
 					paths[i] = fmt.Sprintf("data.media_urls[%d]", i)
 				}
 				kept, _ := json.Marshal(map[string]any{"data": map[string]any{"id": pmid, "text": in.Body, "to": in.To, "media_urls": removed}})
+				if f.echo {
+					kept, paths = original, []string{}
+				}
 				answer := map[string]any{"provider_message_id": pmid, "status": "queued", "carrier_record": carrierRecordOf("api_response", false,
 					map[string]string{"content-type": "application/json", "x-request-id": "req-" + pmid}, original, kept, paths)}
 				f.answers[env.RequestID] = answer

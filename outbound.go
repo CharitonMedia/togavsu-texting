@@ -3,6 +3,7 @@ package texting
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -485,6 +486,15 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 	err = s.providerCall(ctx, conv.Provider, "send", msgID, map[string]any{
 		"provider_number_id": conv.ProviderNumberID, "to_e164": conv.Outside, "body": body, "media": media,
 	}, &out)
+	withheld := false
+	if holdsLink(out.CarrierRecord, media) {
+		// The provider is to replace every share link with [removed] before it makes a
+		// carrier record. If one slipped through, the record isn't kept: a filed record
+		// can never change, and a share link opens the client's file.
+		s.c.Log.Printf("texting: send %s: the provider's carrier record held a share link Texting sent, so it is stored as null", msgID)
+		out.CarrierRecord = nil
+		withheld = true
+	}
 	media = nil
 	if err != nil {
 		var ae *apiError
@@ -501,7 +511,7 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 	default:
 		status = statusQueued
 	}
-	if err := s.recordSend(ctx, msgID, out.ProviderMessageID, status, out.CarrierRecord); err != nil {
+	if err := s.recordSend(ctx, msgID, out.ProviderMessageID, status, out.CarrierRecord, withheld); err != nil {
 		return "", err
 	}
 	if err := s.recountUsage(ctx, s.now()); err != nil {
@@ -515,16 +525,86 @@ func (s *Server) deliver(ctx context.Context, msgID, tok string) (string, error)
 	return status, nil
 }
 
-// recordSend stores the provider's answer to a send: its message id, the status, when it
+// holdsLink says whether a carrier record holds any of the share links Texting sent with
+// the text: in its JSON as written, in any string value once decoded, or in its decoded
+// payload, as written, JSON-escaped or URL-encoded.
+func holdsLink(raw json.RawMessage, links []string) bool {
+	if len(links) == zero || isNull(raw) {
+		return false
+	}
+	forms := []string{}
+	for _, l := range links {
+		if l == "" {
+			continue
+		}
+		esc, _ := json.Marshal(l)
+		forms = append(forms, l, strings.Trim(string(esc), `"`), strings.ReplaceAll(l, "/", `\/`), url.QueryEscape(l), url.PathEscape(l))
+	}
+	has := func(text string) bool {
+		for _, f := range forms {
+			if f != "" && strings.Contains(text, f) {
+				return true
+			}
+		}
+		return false
+	}
+	if has(string(raw)) {
+		return true
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return false
+	}
+	found := false
+	var walk func(key string, x any)
+	walk = func(key string, x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			for k, y := range t {
+				walk(k, y)
+			}
+		case []any:
+			for _, y := range t {
+				walk(key, y)
+			}
+		case string:
+			if has(t) {
+				found = true
+			}
+			if key == "payload_base64" {
+				if b, err := base64.StdEncoding.DecodeString(t); err == nil && has(string(b)) {
+					found = true
+				}
+			}
+		}
+	}
+	walk("", v)
+	return found
+}
+
+// recordSend stores the provider's answer to a send (withheld says Texting dropped its
+// carrier record because it held a share link): its message id, the status, when it
 // took the text, the first status in the text's history and the carrier's answer. A
-// repeated answer for the same request adds nothing to the history.
-func (s *Server) recordSend(ctx context.Context, msgID, providerID, status string, carrier json.RawMessage) error {
+// repeated answer for the same request adds nothing to the history, and never sets back a
+// status a later message.status gave. Statuses that came before the answer (kept in
+// early_statuses) join the history here.
+func (s *Server) recordSend(ctx context.Context, msgID, providerID, status string, carrier json.RawMessage, withheld bool) error {
 	tx, err := s.c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE messages SET provider_message_id=$2,status=$3,hold_reason='',sent_at=COALESCE(sent_at,$4),updated_at=$4 WHERE id=$1`,
+	var provider string
+	if err := tx.QueryRowContext(ctx, `SELECT provider FROM messages WHERE id=$1`, msgID).Scan(&provider); err != nil {
+		return err
+	}
+	if providerID != "" {
+		if err := lockProviderMessage(ctx, tx, provider, providerID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET provider_message_id=$2,hold_reason='',sent_at=COALESCE(sent_at,$4),updated_at=$4,
+		status=CASE WHEN EXISTS (SELECT 1 FROM status_events WHERE message_id=$1 AND source='event') THEN status ELSE $3 END WHERE id=$1`,
 		msgID, providerID, status, s.now()); err != nil {
 		return err
 	}
@@ -533,11 +613,21 @@ func (s *Server) recordSend(ctx context.Context, msgID, providerID, status strin
 		return err
 	}
 	if seen == zero {
-		evID, err := s.addStatus(ctx, tx, msgID, statusFromSend, "", status, "", nil, nil, nil, nil)
+		evID, _, err := s.addStatus(ctx, tx, msgID, statusFromSend, "", status, "", s.now(), nil, nil, nil, nil)
 		if err != nil {
 			return err
 		}
 		if err := s.storeCarrier(ctx, tx, msgID, carrierSend, evID, carrier); err != nil {
+			return err
+		}
+		if withheld {
+			if _, err := tx.ExecContext(ctx, `UPDATE status_events SET carrier_note=$2 WHERE id=$1`, evID, carrierWithheld); err != nil {
+				return err
+			}
+		}
+	}
+	if providerID != "" {
+		if err := s.applyEarly(ctx, tx, msgID, provider, providerID); err != nil {
 			return err
 		}
 	}

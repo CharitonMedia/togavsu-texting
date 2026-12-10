@@ -67,6 +67,9 @@ type Config struct {
 type Server struct {
 	c    Config
 	tick sync.Mutex
+	// guardMu and guarded track the database guards (guards.go), added once per process.
+	guardMu sync.Mutex
+	guarded bool
 }
 
 // New returns the server.
@@ -118,6 +121,9 @@ func (s *Server) Run(ctx context.Context) {
 func (s *Server) Tick(ctx context.Context) {
 	s.tick.Lock()
 	defer s.tick.Unlock()
+	if err := s.ensureGuards(ctx); err != nil {
+		s.c.Log.Printf("texting: record guards: %v", err)
+	}
 	for _, step := range []struct {
 		name string
 		fn   func(context.Context) error

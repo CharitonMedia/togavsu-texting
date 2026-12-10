@@ -25,6 +25,9 @@ CREATE TABLE record_files (
   last_error text NOT NULL DEFAULT '',
   last_attempt_at timestamptz,
   filed_at timestamptz,
+  -- last_code is the kind of the last failure: 'refused' when the core refused Texting's
+  -- own token (a walled matter), so the frequent retry leaves it for a viewer.
+  last_code text NOT NULL DEFAULT '',
   UNIQUE (message_id, seq),
   UNIQUE (file_id),
   CONSTRAINT record_files_kind CHECK (kind IN ('text', 'update')),
@@ -48,9 +51,30 @@ CREATE TABLE status_events (
   cost numeric(14, 6),
   currency text,
   record_file_id TEXT REFERENCES record_files (id) ON DELETE RESTRICT,
+  -- carrier_note is 'withheld' when Texting stored null for the carrier record because it
+  -- held a share link Texting had sent; the filed record says so.
+  carrier_note text NOT NULL DEFAULT '',
   CONSTRAINT status_events_source CHECK (source IN ('send', 'event'))
 );
 CREATE INDEX status_events_message ON status_events (message_id, created_at);
+-- A message.status delivery worked twice (its inbox row replayed after a later step
+-- failed) adds its status once.
+CREATE UNIQUE INDEX status_events_event ON status_events (message_id, event_id) WHERE source = 'event' AND event_id <> '';
+
+-- A message.status for a provider message id Texting doesn't hold yet: it came before the
+-- provider's answer to the send was stored (a webhook during the send, or a lost answer
+-- that a retry recovers). It is kept as delivered and added to the text's status history
+-- when the send answer stores that id.
+CREATE TABLE early_statuses (
+  id TEXT PRIMARY KEY,
+  created_at timestamptz NOT NULL,
+  provider text NOT NULL,
+  provider_message_id text NOT NULL,
+  event_id text NOT NULL DEFAULT '',
+  payload text NOT NULL
+);
+CREATE INDEX early_statuses_message ON early_statuses (provider, provider_message_id, created_at);
+CREATE UNIQUE INDEX early_statuses_event ON early_statuses (provider, event_id) WHERE event_id <> '';
 
 -- Every carrier record as the provider passed it on (sms.provider.v1 Carrier
 -- records): the JSON value unchanged, with its payload_sha256 and redacted list. The
@@ -67,6 +91,19 @@ CREATE TABLE carrier_records (
   CONSTRAINT carrier_records_kind CHECK (kind IN ('received', 'send', 'status'))
 );
 CREATE INDEX carrier_records_message ON carrier_records (message_id, created_at);
+
+-- Tries to file a picture as a record; after the first, a try first looks for a copy an
+-- earlier try may have filed before its answer was lost.
+ALTER TABLE media ADD COLUMN file_attempts integer NOT NULL DEFAULT 0;
+
+-- A conversation deleted as spam by hand, so a repeat of the same delete request (same
+-- request_key, same person) is answered as done. Anyone else gets not found.
+CREATE TABLE deleted_conversations (
+  id TEXT PRIMARY KEY,
+  deleted_at timestamptz NOT NULL,
+  user_id text NOT NULL DEFAULT '',
+  request_key text NOT NULL
+);
 
 -- When each once-a-day pass of the processor last ran, kept by the firm's calendar day.
 CREATE TABLE job_runs (
