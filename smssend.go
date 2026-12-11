@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -120,7 +121,7 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 			return contractErr("invalid_input", "body needs {link} where the portal address goes.", nil)
 		}
 	}
-	if msg := bodyAddressProblem(in.Body, hasKind && *in.LinkKind == "signature"); msg != "" {
+	if msg := bodyAddressProblem(in.Body, hasKind); msg != "" {
 		return contractErr("invalid_input", msg, nil)
 	}
 	// The forwarded viewer context decides access; without one, the module's own
@@ -256,16 +257,59 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 }
 
 // bodyAddressProblem is why a sms.send.v1 body can't go, or "". Every text is kept on the
-// matter as a record, so a body may carry a web address only over https, and a signing
-// text carries no address of its own: its one link is the core's portal page, which goes
-// where body has {link} (sms.send.v1, Signing links).
-func bodyAddressProblem(body string, signature bool) string {
+// matter as a record, so a body may carry a web address only over https, and a body with
+// a link_kind carries no address of its own: its one link is the core's portal page,
+// which goes where body has {link} (sms.send.v1, Signing links). That covers an address
+// written without a scheme, such as docuseal.example/s/abc or www.example.com.
+func bodyAddressProblem(body string, linked bool) string {
 	lower := strings.ToLower(body)
 	if strings.Contains(lower, "http://") {
 		return "body has an http:// address. A text may carry a web address only over https."
 	}
-	if signature && strings.Contains(lower, "https://") {
-		return "A signing text carries no address of its own. Put {link} where the signing page goes and Togavsu gives its address."
+	if linked && hasWebAddress(body) {
+		return "A text with a link_kind carries no web address of its own. Put {link} where the portal page goes and Togavsu gives its address."
 	}
 	return ""
 }
+
+// hostLike is a domain-like token: dot-separated labels ending in a letters-only
+// top-level label, with an optional "/" right after it. An email address's domain is
+// matched with its "@" so it can be told apart. hostAt, hostTLD and hostSlash are its
+// groups.
+var hostLike = regexp.MustCompile(`(?i)(@?)((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24}))(/?)`)
+
+var (
+	hostAt    = one
+	hostTLD   = three
+	hostSlash = three + one
+)
+
+// knownTLDs are top-level domains common enough in texted addresses that a host ending in
+// one counts as an address with no path after it. Words that end ordinary sentences
+// typed without a space ("Dr.Smith", "a.m.", "case.So") don't end in one.
+var knownTLDs = map[string]bool{
+	"com": true, "net": true, "org": true, "edu": true, "gov": true, "mil": true, "info": true, "biz": true,
+	"io": true, "co": true, "us": true, "uk": true, "ca": true, "ly": true, "gl": true, "cc": true, "tv": true,
+	"app": true, "dev": true, "law": true, "legal": true, "lawyer": true, "attorney": true, "link": true,
+	"site": true, "online": true, "page": true, "xyz": true, "example": true, "test": true,
+}
+
+// hasWebAddress is whether body holds a web address: a scheme ("://"), an IP address, a
+// "www." host, a domain-like token followed by "/", or a host ending in a known TLD.
+// Ordinary prose such as "Dr. Smith", "8 a.m." or "St.Louis" holds none.
+func hasWebAddress(body string) bool {
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "://") || strings.Contains(lower, "www.") || ipLike.MatchString(body) {
+		return true
+	}
+	for _, m := range hostLike.FindAllStringSubmatch(body, -one) {
+		slash, email, tld := m[hostSlash] == "/", m[hostAt] == "@", strings.ToLower(m[hostTLD])
+		if slash || (!email && knownTLDs[tld]) {
+			return true
+		}
+	}
+	return false
+}
+
+// ipLike is a dotted IPv4 address.
+var ipLike = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)

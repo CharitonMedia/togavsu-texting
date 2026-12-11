@@ -163,8 +163,8 @@ func TestSigningLinkCoreConflictIsInvalidInput(t *testing.T) {
 	}
 }
 
-// Review fix: a sms.send.v1 body may carry a web address only over https, and a signing
-// text carries no address of its own. Either is refused as invalid_input before the core
+// Review fix: a sms.send.v1 body may carry a web address only over https, and a text
+// with a link_kind (signing, invoice, plan, payment method) carries no address of its own. Either is refused as invalid_input before the core
 // is asked, and nothing is sent or stored.
 func TestSmsSendBodyAddresses(t *testing.T) {
 	k, w := setup(t)
@@ -184,6 +184,12 @@ func TestSmsSendBodyAddresses(t *testing.T) {
 		"signing https address":   base("Sign at {link} or https://sign.example.test/s/abc", sig),
 		"signing http address":    base("Sign at {link} or http://sign.example.test/s/abc", sig),
 		"signing address in caps": base("Sign at {link} or HTTPS://sign.example.test/s/abc", sig),
+		// Review fix: a body with any link_kind carries no address of its own, with or
+		// without a scheme.
+		"scheme-less signing address": base("Sign at {link} or docuseal.example/s/abc", sig),
+		"www signing address":         base("Sign at {link} or www.example.net/sign", sig),
+		"https beside invoice {link}": base("Pay at {link} or https://pay.example.test/i/1", map[string]any{"kind": "link_notice", "link_kind": "invoice", "link_id": ids.New()}),
+		"scheme-less beside plan":     base("Review at {link} or example.com/plan", map[string]any{"kind": "link_notice", "link_kind": "plan", "link_id": ids.New()}),
 	}
 	for name, in := range refused {
 		if code := errCode(k.smsSend(coretest.Staff, uuid(), in)); code != "invalid_input" {
@@ -248,6 +254,9 @@ func TestShareLinkOnPinnedCore(t *testing.T) {
 func TestPlanOfferedNoticeOnPinnedCore(t *testing.T) {
 	k, w := setup(t)
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	// The plan's payer comes from the plan read the core owes Texting's own token; the
+	// links still come from the pinned core's CORE-42.
+	readPlans(k)
 	k.EnablePaymentPlans()
 	k.Admin.Must(http.StatusCreated, "POST", "/api/v1/contact-emails", map[string]any{
 		"contact_id": w.Avery, "label": "home", "email": "avery.sample@example.test", "primary": true})

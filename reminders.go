@@ -385,7 +385,8 @@ func (s *Server) fireReminder(ctx context.Context, r reminderRow) (string, strin
 		return "", "", "", err
 	}
 	vars := map[string]string{"firm_name": f.Name}
-	var body, kind, linkKind, linkID string
+	var body, kind, linkKind, linkID, contact, to string
+	who := "The matter's primary client"
 	switch r.Kind {
 	case reminderEvent:
 		if !on(values, "event_reminders_on") {
@@ -441,26 +442,51 @@ func (s *Server) fireReminder(ctx context.Context, r reminderRow) (string, strin
 		if !on(values, switchKey) {
 			return schedSkipped, "Payment plan texts are off.", "", nil
 		}
+		// A plan notice goes to the plan's payer, who may be any contact on the matter;
+		// the portal plan page opens only for the payer. The plan is read now, so a
+		// notice for a plan that moved on since the event never goes.
+		state, why, payer, err := s.planPayer(ctx, r)
+		if err != nil || state != "" {
+			return state, why, "", err
+		}
 		body, kind, linkKind, linkID = fill(tmpl, vars), kindLinkNotice, lk, r.Record
+		contact, to, who = payer, "", "The plan's payer"
 	default:
 		return schedFailed, "Unknown reminder kind.", "", nil
 	}
 	// A refusal from the core is final for this reminder; it would refuse every retry.
-	contact, to, err := s.recipient(ctx, r.Matter)
-	if err != nil {
-		if isRefused(err) {
-			return schedSkipped, "Texting can't read the matter's client, so no text was sent.", "", nil
+	if contact == "" {
+		if contact, to, err = s.recipient(ctx, r.Matter); err != nil {
+			if isRefused(err) {
+				return schedSkipped, "Texting can't read the matter's client, so no text was sent.", "", nil
+			}
+			return "", "", "", err
 		}
-		return "", "", "", err
+	} else {
+		phones, err := s.contactPhones(ctx, "", contact)
+		if err != nil {
+			if isRefused(err) {
+				return schedSkipped, "Texting can't read the plan's payer, so no text was sent.", "", nil
+			}
+			return "", "", "", err
+		}
+		to = mobileNumber(phones)
 	}
 	if to == "" {
-		return schedSkipped, "The matter's primary client has no mobile number.", "", nil
+		return schedSkipped, who + " has no mobile number.", "", nil
 	}
 	if linkKind != "" {
 		link, err := s.portalLink(ctx, "", linkKind, linkID)
 		if err != nil {
 			if isRefused(err) {
 				return schedSkipped, "Togavsu didn't give a client portal link for this record, so no text was sent.", "", nil
+			}
+			// A 409 (such as the firm's web address not being set, or the client portal
+			// being off) or a 422 names something staff must change; a retry of this
+			// reminder gets the same answer, so it is recorded skipped with the core's reason.
+			var ae *apiError
+			if errors.As(err, &ae) && (ae.Status == http.StatusConflict || ae.Status == http.StatusUnprocessableEntity) {
+				return schedSkipped, "Togavsu didn't give a client portal link, so no text was sent: " + ae.Message, "", nil
 			}
 			return "", "", "", err
 		}
@@ -524,6 +550,62 @@ func (s *Server) recipient(ctx context.Context, matter string) (string, string, 
 		return "", "", err
 	}
 	return contact, mobileNumber(phones), nil
+}
+
+// paymentPlan is the part of a core payment plan (GET /api/v1/payment-plans/{id},
+// payments:read) a plan notice reads.
+type paymentPlan struct {
+	ID             string `json:"id"`
+	MatterID       string `json:"matter_id"`
+	PayerContactID string `json:"payer_contact_id"`
+	Status         string `json:"status"`
+}
+
+// planWanted is whether a plan in status still gets the notice of kind: a "ready to
+// review" text only while the plan is offered, a failed-payment text only while it runs.
+func planWanted(kind, status string) bool {
+	if kind == reminderPlanOff {
+		return status == planOffered
+	}
+	return status == planActive || status == planPastDue
+}
+
+// planPayer reads the reminder's plan now and returns its payer, or the final state the
+// reminder takes when the notice no longer fits the plan or its payer isn't a party on
+// the plan's matter.
+func (s *Server) planPayer(ctx context.Context, r reminderRow) (string, string, string, error) {
+	var plan paymentPlan
+	if err := s.call(ctx, http.MethodGet, "/api/v1/payment-plans/"+url.PathEscape(r.Record), "", nil, &plan); err != nil {
+		if isNotFound(err) {
+			return schedCancelled, "Texting can't find the payment plan, so no text was sent.", "", nil
+		}
+		// The pinned core answers getPaymentPlan only for a viewer (delegated_viewer), so
+		// Texting's own service read is refused (scope_denied) and the payer can't be
+		// known. No notice goes to anyone else in the payer's place (package/pending.yaml).
+		if isRefused(err) {
+			return schedSkipped, "Togavsu doesn't let Texting read the payment plan's payer, so no text was sent.", "", nil
+		}
+		return "", "", "", err
+	}
+	if !planWanted(r.Kind, plan.Status) {
+		return schedCancelled, "The payment plan is " + strings.ReplaceAll(plan.Status, "_", " ") + " now, so the notice no longer fits it.", "", nil
+	}
+	if plan.MatterID != r.Matter || plan.PayerContactID == "" {
+		return schedSkipped, "The payment plan's payer isn't on the notice's matter, so no text was sent.", "", nil
+	}
+	ps, err := s.parties(ctx, "", "matter_id="+url.QueryEscape(r.Matter))
+	if err != nil {
+		if isRefused(err) {
+			return schedSkipped, "Texting can't read the matter's parties, so no text was sent.", "", nil
+		}
+		return "", "", "", err
+	}
+	for _, p := range ps {
+		if (p.MatterID == "" || p.MatterID == r.Matter) && p.ContactID == plan.PayerContactID {
+			return "", "", plan.PayerContactID, nil
+		}
+	}
+	return schedSkipped, "The payment plan's payer isn't a party on the matter, so no text was sent.", "", nil
 }
 
 // money shows whole cents as dollars, like $1,250.00.

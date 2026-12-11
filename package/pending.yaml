@@ -5,3 +5,9 @@ pending:
   - runtime: texting.upload_idempotency
     core: core Idempotency-Key on file uploads
     reason: The core doesn't yet replay POST /api/v1/files for a repeated Idempotency-Key, so after a lost upload answer Texting looks for its earlier copy by origin and sha256 before it files again.
+  - runtime: texting.plan_notices
+    core: getPaymentPlan service read
+    reason: Plan notices go to the plan's payer. The pinned core answers GET /api/v1/payment-plans/{id} only for a viewer (delegated_viewer) and its plan events carry only plan_id and matter_id, so Texting can't learn the payer and records each plan notice skipped. Needed: getPaymentPlan as delegated_viewer_or_service_principal, or payer_contact_id and status on the plan events.
+  - runtime: texting.matcher_hidden_matters
+    core: CORE-43 has_hidden_matters
+    reason: A contact with one readable open matter and another matter walled from Texting is linked to the open matter, because lookup-phone and the matter parties list drop the walled matter without saying so. Needed: has_hidden_matters (or a hidden matter count) on each lookup-phone contact, so the matcher sends such a conversation to triage.

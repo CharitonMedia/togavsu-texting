@@ -258,3 +258,43 @@ func TestProviderNoAnswerFromCore(t *testing.T) {
 		t.Fatalf("idempotency_conflict read as no answer: %#v", err)
 	}
 }
+
+// Review fix: a sms.send.v1 body with a link_kind carries no web address of its own, with
+// or without a scheme, and ordinary sentences still pass.
+func TestBodyAddressProblem(t *testing.T) {
+	for _, body := range []string{
+		"Sign at {link} or docuseal.example/s/abc",
+		"Sign at {link} or sign.example.test/s/abc",
+		"Pay at {link} or example.com",
+		"Pay at {link} or Pay.Example.COM",
+		"Sign at {link} or www.example.net",
+		"Sign at {link} or https://sign.example.test/s/abc",
+		"Sign at {link} or HTTPS://sign.example.test/s/abc",
+		"Sign at {link} or 203.0.113.9/s/abc",
+		"Sign at {link} or office@docuseal.example/s/abc",
+		"Pay at {link} or http://example.test/pay",
+	} {
+		if bodyAddressProblem(body, true) == "" {
+			t.Errorf("%q with a link_kind passed, want refused", body)
+		}
+	}
+	for _, body := range []string{
+		"Pay at {link}",
+		"Dr. Smith will see you at 9 a.m. on Monday.",
+		"Your hearing is at 1:30 p.m. Bring your I.D., e.g. a license.",
+		"We met with Dr.Smith in St.Louis about the U.S.Bank account.",
+		"Invoice No. 4.5 is attached as invoice.pdf; questions to office@example.com.",
+		"The balance is $1,250.00. Thanks.Please call us.",
+	} {
+		if msg := bodyAddressProblem(body, true); msg != "" {
+			t.Errorf("%q refused: %s", body, msg)
+		}
+	}
+	// Without a link_kind only http:// is refused.
+	if bodyAddressProblem("Directions: https://example.test/map or example.com", false) != "" {
+		t.Error("an https address in a text with no link_kind was refused")
+	}
+	if bodyAddressProblem("See http://example.test/letter", false) == "" {
+		t.Error("an http address in a text with no link_kind passed")
+	}
+}

@@ -51,6 +51,11 @@ type futureCore struct {
 	signatures  map[string]bool
 	noSignature bool
 	linkReads   []linkRead
+	// planRead, when set, answers GET /api/v1/payment-plans/{id} on Texting's own token
+	// (no viewer context), which the pinned core refuses as a delegated_viewer operation.
+	// It stands for the owed service read of a plan (package/pending.yaml) and returns the
+	// status and body the real core gives a staff reader.
+	planRead func(id string) (int, string)
 }
 
 // linkRead is one GET /api/v1/portal/links the fixture answered.
@@ -209,15 +214,32 @@ func (f *futureCore) beforeNext(method, path string, fn func()) {
 	f.mu.Unlock()
 }
 
+// servePlanReads turns on the owed service read of a payment plan; read gives the core's
+// answer for a plan id.
+func (f *futureCore) servePlanReads(read func(id string) (int, string)) {
+	f.mu.Lock()
+	f.planRead = read
+	f.mu.Unlock()
+}
+
 func (f *futureCore) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	fn := f.before[r.Method+" "+r.URL.Path]
 	delete(f.before, r.Method+" "+r.URL.Path)
+	planRead := f.planRead
 	f.mu.Unlock()
 	if fn != nil {
 		fn()
 	}
 	if f.injected(w, r) {
+		return
+	}
+	if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/payment-plans/"); ok && planRead != nil && r.Method == http.MethodGet &&
+		!strings.Contains(id, "/") && r.Header.Get(texting.ContextHeader) == "" {
+		code, body := planRead(id)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
 		return
 	}
 	f.mu.Lock()
@@ -333,6 +355,13 @@ func TestPlanOfferedNotice(t *testing.T) {
 	k.future.enable()
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
 	const plan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b01"
+	k.future.servePlanReads(func(id string) (int, string) {
+		if id != plan {
+			return http.StatusNotFound, `{"code":"not_found","message":"payment plan not found"}`
+		}
+		raw, _ := json.Marshal(map[string]any{"id": plan, "matter_id": w.Matter, "payer_contact_id": w.Avery, "status": "offered"})
+		return http.StatusOK, string(raw)
+	})
 	k.coreEvent("payments.plan_offered", "payment_plan", plan, w.Matter)
 	sends := k.fakes[providerA].Sends()
 	if len(sends) != 1 || !strings.Contains(sends[0].Body, "https://portal.example.test/portal/pay?kind=plan&id="+plan) {
