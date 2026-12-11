@@ -273,6 +273,16 @@ func TestBodyAddressProblem(t *testing.T) {
 		"Sign at {link} or 203.0.113.9/s/abc",
 		"Sign at {link} or office@docuseal.example/s/abc",
 		"Pay at {link} or http://example.test/pay",
+		"Pay at {link} or mysite.ai",
+		"Pay at {link} or pay.me",
+		"Pay at {link} or example.de",
+		"Pay at {link} or shop.store",
+		"Pay at {link} or rb.gy",
+		"Pay at {link} or Example.Com",
+		"Sign at {link} or sign.example.zz?id=abc",
+		"Sign at {link} or sign.example.zz:8443",
+		"Sign at {link} or sign.example.zz#top",
+		"Sign at {link} or mary.law@firm.com/s/abc",
 	} {
 		if bodyAddressProblem(body, true) == "" {
 			t.Errorf("%q with a link_kind passed, want refused", body)
@@ -285,6 +295,13 @@ func TestBodyAddressProblem(t *testing.T) {
 		"We met with Dr.Smith in St.Louis about the U.S.Bank account.",
 		"Invoice No. 4.5 is attached as invoice.pdf; questions to office@example.com.",
 		"The balance is $1,250.00. Thanks.Please call us.",
+		"Pay at {link}. Questions to mary.law@firm.com or billing.info@firm.com.",
+		"The ruling (Mo.Ct.App.) follows Smith v. Jones, 600 S.W.3d 1 (Mo. App. W.D. 2020).",
+		"See the Mo.App. E.D. opinion and the Ct.App. order.",
+		"We have offices in St.Louis/KC.",
+		"Case 2:24-cv-123: the balance is $1,250.00, due at 9:30 a.m.",
+		"Sign contract.pdf at {link} under RSMo. § 474.395.",
+		"Did you get contract.pdf? Sign at {link}.",
 	} {
 		if msg := bodyAddressProblem(body, true); msg != "" {
 			t.Errorf("%q refused: %s", body, msg)

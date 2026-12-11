@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CharitonMedia/togavsu/pkg/modulekit"
+	"golang.org/x/net/publicsuffix"
 )
 
 type smsSendInput struct {
@@ -273,38 +274,103 @@ func bodyAddressProblem(body string, linked bool) string {
 }
 
 // hostLike is a domain-like token: dot-separated labels ending in a letters-only
-// top-level label, with an optional "/" right after it. An email address's domain is
-// matched with its "@" so it can be told apart. hostAt, hostTLD and hostSlash are its
-// groups.
-var hostLike = regexp.MustCompile(`(?i)(@?)((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24}))(/?)`)
+// top-level label, which is its group hostTLD.
+var hostLike = regexp.MustCompile(`(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})`)
 
-var (
-	hostAt    = one
-	hostTLD   = three
-	hostSlash = three + one
-)
+var hostTLD = one
 
-// knownTLDs are top-level domains common enough in texted addresses that a host ending in
-// one counts as an address with no path after it. Words that end ordinary sentences
-// typed without a space ("Dr.Smith", "a.m.", "case.So") don't end in one.
-var knownTLDs = map[string]bool{
-	"com": true, "net": true, "org": true, "edu": true, "gov": true, "mil": true, "info": true, "biz": true,
-	"io": true, "co": true, "us": true, "uk": true, "ca": true, "ly": true, "gl": true, "cc": true, "tv": true,
-	"app": true, "dev": true, "law": true, "legal": true, "lawyer": true, "attorney": true, "link": true,
-	"site": true, "online": true, "page": true, "xyz": true, "example": true, "test": true,
+// emailLike is an email address. A whole email address is no web address, so it is taken
+// out of the body before the host scan (mary.law@firm.com, billing.info@firm.com), unless
+// a path or port follows it (office@docuseal.example/s/abc), which makes it one.
+var emailLike = regexp.MustCompile(`(?i)[a-z0-9._%+'-]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}`)
+
+// reservedTLDs are the names set aside for tests and examples (RFC 2606, RFC 6761), which
+// the public suffix list leaves out but texts about test systems use as hosts.
+var reservedTLDs = map[string]bool{"example": true, "test": true, "invalid": true, "localhost": true}
+
+// addressTLDs are top-level domains that end a web address even when written in title
+// case (Example.Com). Any other real top-level domain written in title case is read as
+// prose: a citation (Mo.Ct.App., Ct.App.) or words typed without a space (U.S.Bank,
+// St.Louis/KC).
+var addressTLDs = map[string]bool{"com": true, "net": true, "org": true, "gov": true, "edu": true, "io": true}
+
+// realTLD is whether tld is a top-level domain on the public suffix list's ICANN section,
+// or one of the reserved names.
+func realTLD(tld string) bool {
+	tld = strings.ToLower(tld)
+	if reservedTLDs[tld] {
+		return true
+	}
+	_, icann := publicsuffix.PublicSuffix("x." + tld)
+	return icann
+}
+
+// titleCase is whether a label is written as a word starts a sentence: one capital letter
+// and the rest small letters (App, Bank, Louis).
+func titleCase(label string) bool {
+	return len(label) >= two && strings.ToUpper(label[:one]) == label[:one] && strings.ToLower(label[one:]) == label[one:] &&
+		strings.ToLower(label[:one]) != label[:one]
+}
+
+// pathAfter is whether s, the text right after a host-like token, starts with a path, a
+// query, a fragment or a port.
+func pathAfter(s string) bool {
+	switch {
+	case s == "":
+		return false
+	case s[zero] == '/':
+		return true
+	case s[zero] == '?' || s[zero] == '#' || s[zero] == ':':
+		return len(s) > one && !strings.ContainsAny(s[one:two], " \t\r\n") && (s[zero] != ':' || s[one] >= '0' && s[one] <= '9')
+	}
+	return false
+}
+
+// stripEmails blanks out every whole email address in body that no path or port follows.
+func stripEmails(body string) string {
+	var b strings.Builder
+	last := zero
+	for _, loc := range emailLike.FindAllStringIndex(body, -one) {
+		if pathAfter(body[loc[one]:]) {
+			continue
+		}
+		b.WriteString(body[last:loc[zero]])
+		b.WriteString(strings.Repeat(" ", loc[one]-loc[zero]))
+		last = loc[one]
+	}
+	b.WriteString(body[last:])
+	return b.String()
+}
+
+// wordChar is whether c can continue a host label, so a token that runs on past its
+// top-level label (foo.bar123) isn't read as a host ending in it.
+func wordChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }
 
 // hasWebAddress is whether body holds a web address: a scheme ("://"), an IP address, a
-// "www." host, a domain-like token followed by "/", or a host ending in a known TLD.
-// Ordinary prose such as "Dr. Smith", "8 a.m." or "St.Louis" holds none.
+// "www." host, a host ending in a real top-level domain (mysite.ai, rb.gy, example.de), or
+// a domain-like token followed by a path, query, fragment or port (sign.example.zz?id=abc,
+// sign.example.zz:8443). Whole email addresses are left out first. A token whose last
+// label is written in title case is prose, not an address, unless that label is a plain
+// address ending such as Com: "Dr.Smith", "St.Louis/KC", "U.S.Bank", "Mo.Ct.App." and
+// "Mo.App. E.D." hold none, nor do "9:30 a.m.", "contract.pdf" or "$1,250.00".
 func hasWebAddress(body string) bool {
 	lower := strings.ToLower(body)
 	if strings.Contains(lower, "://") || strings.Contains(lower, "www.") || ipLike.MatchString(body) {
 		return true
 	}
-	for _, m := range hostLike.FindAllStringSubmatch(body, -one) {
-		slash, email, tld := m[hostSlash] == "/", m[hostAt] == "@", strings.ToLower(m[hostTLD])
-		if slash || (!email && knownTLDs[tld]) {
+	scan := stripEmails(body)
+	for _, m := range hostLike.FindAllStringSubmatchIndex(scan, -one) {
+		end := m[one]
+		if end < len(scan) && wordChar(scan[end]) {
+			continue
+		}
+		written := scan[m[hostTLD*two]:m[hostTLD*two+one]]
+		if titleCase(written) && !addressTLDs[strings.ToLower(written)] {
+			continue
+		}
+		if pathAfter(scan[end:]) || realTLD(written) {
 			return true
 		}
 	}
