@@ -31,6 +31,8 @@ permissions:
     reason: Read client meetings and court dates to schedule their reminders.
   - scope: invoices:read
     reason: Read an invoice's number, balance and due date for invoice reminders.
+  - scope: payments:read
+    reason: Hear payment plan offers and failed plan payments, and get a plan's portal link, for payment plan notices.
   - scope: events:read
     reason: Hear calendar, invoice, payment plan and file events, and provider texts.
   - scope: events:write

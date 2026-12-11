@@ -416,6 +416,33 @@ func primaryClient(ps []matterParty) string {
 	return ""
 }
 
+// lookupPhone is every contact holding the number, from the core's CORE-43 lookup
+// (GET /api/v1/contacts/lookup-phone) with Texting's own bearer. The core returns a
+// contact whose only matters are walled from Texting too, with no matter, so the matcher
+// can still name the contact and leave the text in triage. Only the matcher uses it: a
+// viewer's read goes through contactsByPhone, where the core's contact access applies.
+func (s *Server) lookupPhone(ctx context.Context, e164 string) ([]string, error) {
+	if !validE164(e164) {
+		return []string{}, nil
+	}
+	var out struct {
+		Data []struct {
+			ContactID string `json:"contact_id"`
+		} `json:"data"`
+	}
+	if err := s.call(ctx, http.MethodGet, "/api/v1/contacts/lookup-phone?"+url.Values{"e164": {e164}}.Encode(), "", nil, &out); err != nil {
+		return nil, err
+	}
+	found := make([]string, zero, len(out.Data))
+	for _, c := range out.Data {
+		if c.ContactID == "" {
+			return nil, errors.New("the core's phone lookup returned a contact with no id")
+		}
+		found = append(found, c.ContactID)
+	}
+	return found, nil
+}
+
 func (s *Server) contactsByPhone(ctx context.Context, tok, e164 string) ([]string, error) {
 	rows, err := s.coreList(ctx, "/api/v1/contacts?phone="+url.QueryEscape(e164), tok)
 	if err != nil {

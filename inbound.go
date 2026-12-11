@@ -248,7 +248,7 @@ func (s *Server) matchConversation(ctx context.Context, conv string) error {
 	if err := s.c.DB.QueryRowContext(ctx, `SELECT outside_e164 FROM conversations WHERE id=$1`, conv).Scan(&outside); err != nil {
 		return err
 	}
-	contacts, err := s.contactsByPhone(ctx, "", outside)
+	contacts, err := s.lookupPhone(ctx, outside)
 	if err != nil {
 		return err
 	}

@@ -53,6 +53,11 @@ const (
 	matterOpen   = "open"
 	matterOnHold = "on_hold"
 
+	// Core payment plan statuses a plan notice checks before it goes.
+	planOffered = "offered"
+	planActive  = "active"
+	planPastDue = "past_due"
+
 	// An inbound text's follow-up work, and the keyword reply it owes.
 	inboundPending = "pending"
 	replyStop      = "stop"
