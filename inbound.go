@@ -240,7 +240,8 @@ func (s *Server) ensureConversation(ctx context.Context, numberID, outside strin
 
 // matchConversation is the phone module's rule from Unified: when exactly one contact
 // holds the number and that contact has exactly one open or on-hold matter, the
-// conversation goes to that matter. Anything else goes to triage. Matters the core
+// conversation goes to that matter. Anything else goes to triage, as does a contact the
+// core says is a party on a matter walled from Texting (has_hidden_matters). Matters the core
 // refused to show the matcher are kept on the conversation, so triage shows it only to
 // people who can read each of them. A link staff made in the meantime is kept.
 func (s *Server) matchConversation(ctx context.Context, conv string) error {
@@ -256,19 +257,23 @@ func (s *Server) matchConversation(ctx context.Context, conv string) error {
 		_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET matcher_done=true WHERE id=$1`, conv)
 		return err
 	}
-	matters, refused, err := s.openMatters(ctx, "", contacts[zero])
+	contact := contacts[zero]
+	matters, refused, err := s.openMatters(ctx, "", contact.ID)
 	if err != nil {
 		return err
 	}
-	if len(matters) == one && len(refused) == zero {
+	// A contact who is a party on a matter walled from Texting (has_hidden_matters) may be
+	// texting about that work, so the text is never filed on the one matter Texting can
+	// see: it waits in triage under the contact for a person to assign.
+	if len(matters) == one && len(refused) == zero && !contact.Hidden {
 		_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=$2,matter_id=$3,state='open',linked_by='matcher',matcher_done=true,updated_at=$4
-			WHERE id=$1 AND matter_id IS NULL AND linked_by='none'`, conv, contacts[zero], matters[zero].ID, s.now())
+			WHERE id=$1 AND matter_id IS NULL AND linked_by='none'`, conv, contact.ID, matters[zero].ID, s.now())
 		if err != nil {
 			return err
 		}
 	}
 	_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=COALESCE(contact_id,$2),hidden_matter_ids=string_to_array($3,','),matcher_done=true,updated_at=$4 WHERE id=$1`,
-		conv, contacts[zero], strings.Join(refused, ","), s.now())
+		conv, contact.ID, strings.Join(refused, ","), s.now())
 	return err
 }
 

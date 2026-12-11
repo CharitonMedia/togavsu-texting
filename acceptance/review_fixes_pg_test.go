@@ -332,9 +332,14 @@ func TestModTxt10PlanNoticeForUnreadableMatter(t *testing.T) {
 		t.Fatal("a notice for an unreadable matter waits or went out")
 	}
 
-	const plan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b04"
+	// A real plan on a readable matter, read with Texting's own token, whose portal link
+	// the core refuses.
+	k.EnablePaymentPlans()
+	k.Admin.Must(http.StatusCreated, "POST", "/api/v1/contact-emails", map[string]any{
+		"contact_id": w.Avery, "label": "home", "email": "avery.sample@example.test", "primary": true})
 	k.future.failNext(http.MethodGet, "/api/v1/portal/links", 0, 1, http.StatusNotFound)
-	k.coreEvent("payments.plan_offered", "payment_plan", plan, w.Matter)
+	plan := k.OfferPaymentPlan(w.Matter, w.Avery, 60000, 0, 2, "month", planFirstOn()).ID
+	k.tick()
 	k.tick()
 	if got := k.str(`SELECT state FROM reminder_schedule WHERE record_id=$1`, plan); got != "skipped" {
 		t.Fatalf("notice with a refused portal link %s, want skipped", got)

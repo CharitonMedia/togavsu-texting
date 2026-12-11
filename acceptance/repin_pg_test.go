@@ -254,9 +254,8 @@ func TestShareLinkOnPinnedCore(t *testing.T) {
 func TestPlanOfferedNoticeOnPinnedCore(t *testing.T) {
 	k, w := setup(t)
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
-	// The plan's payer comes from the plan read the core owes Texting's own token; the
-	// links still come from the pinned core's CORE-42.
-	readPlans(k)
+	// The plan's payer comes from the pinned core's plan read with Texting's own token
+	// (payments:read), and the links from its CORE-42.
 	k.EnablePaymentPlans()
 	k.Admin.Must(http.StatusCreated, "POST", "/api/v1/contact-emails", map[string]any{
 		"contact_id": w.Avery, "label": "home", "email": "avery.sample@example.test", "primary": true})

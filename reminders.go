@@ -577,11 +577,17 @@ func (s *Server) planPayer(ctx context.Context, r reminderRow) (string, string, 
 	var plan paymentPlan
 	if err := s.call(ctx, http.MethodGet, "/api/v1/payment-plans/"+url.PathEscape(r.Record), "", nil, &plan); err != nil {
 		if isNotFound(err) {
-			return schedCancelled, "Texting can't find the payment plan, so no text was sent.", "", nil
+			return s.planNotFound(ctx, r)
 		}
-		// The pinned core answers getPaymentPlan only for a viewer (delegated_viewer), so
-		// Texting's own service read is refused (scope_denied) and the payer can't be
-		// known. No notice goes to anyone else in the payer's place (package/pending.yaml).
+		// A 409 names something staff must change; a retry gets the same answer, so the
+		// notice is recorded skipped with the core's reason, as for a portal link.
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Status == http.StatusConflict {
+			return schedSkipped, "Togavsu didn't give the payment plan, so no text was sent: " + ae.Message, "", nil
+		}
+		// Texting reads the plan with its own token (payments:read). Without that scope
+		// the core refuses the read and the payer can't be known; no notice goes to anyone
+		// else in the payer's place.
 		if isRefused(err) {
 			return schedSkipped, "Togavsu doesn't let Texting read the payment plan's payer, so no text was sent.", "", nil
 		}
@@ -606,6 +612,23 @@ func (s *Server) planPayer(ctx context.Context, r reminderRow) (string, string, 
 		}
 	}
 	return schedSkipped, "The payment plan's payer isn't a party on the matter, so no text was sent.", "", nil
+}
+
+// planNotFound is the final state of a plan notice whose plan read answered not found.
+// The core answers not found for a plan on a matter walled from Texting's own token, so
+// when Texting can't read the matter either the notice is recorded skipped (the plan
+// can't be read), not cancelled; only a plan gone from a matter Texting can read is
+// cancelled.
+func (s *Server) planNotFound(ctx context.Context, r reminderRow) (string, string, string, error) {
+	if r.Matter != "" {
+		if _, err := s.getMatter(ctx, "", r.Matter); err != nil {
+			if isRefused(err) {
+				return schedSkipped, "Texting can't read the payment plan or its matter, so no text was sent.", "", nil
+			}
+			return "", "", "", err
+		}
+	}
+	return schedCancelled, "Texting can't find the payment plan, so no text was sent.", "", nil
 }
 
 // money shows whole cents as dollars, like $1,250.00.

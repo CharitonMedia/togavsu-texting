@@ -12,24 +12,14 @@ import (
 
 // Review fixes on the re-pin (PR 6): plan notices go to the plan's payer, read the plan's
 // current state before they go, and a portal link the core won't give (409) is final.
+// Every plan read here is the real core's, made with Texting's own token (payments:read).
 
 const payerNumber = "+15555550104"
-
-// readPlans turns on the fixture's stand-in for the owed service read of a payment plan
-// (GET /api/v1/payment-plans/{id} on Texting's own token), answered from the real core
-// as the matter's attorney reads it.
-func readPlans(k *kit) {
-	k.future.servePlanReads(func(id string) (int, string) {
-		r := k.Attorney.Do(http.MethodGet, "/api/v1/payment-plans/"+id, nil)
-		return r.Code, r.Body
-	})
-}
 
 // planWorld adds Morgan, an authorized user on the matter with a mobile number, an email
 // and consent, and turns payment plans on. Avery, the primary client, has consent too.
 func planWorld(k *kit, w world) string {
 	k.t.Helper()
-	readPlans(k)
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
 	morgan := k.contact("Morgan", "Example", payerNumber)
 	k.party(w.Matter, morgan, "authorized user")
@@ -101,7 +91,6 @@ func TestPlanNoticePayerWithoutConsentIsSkipped(t *testing.T) {
 	k, w := setup(t)
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
 	k.settings(map[string]any{"require_consent": true})
-	readPlans(k)
 	morgan := k.contact("Morgan", "Example", payerNumber)
 	k.party(w.Matter, morgan, "authorized user")
 	k.EnablePaymentPlans()
@@ -178,26 +167,5 @@ func TestPlanNoticePortalLinkConflictIsFinal(t *testing.T) {
 	got := k.str(`SELECT state||':'||COALESCE(detail,'') FROM reminder_schedule WHERE record_id=$1`, plan.ID)
 	if !strings.HasPrefix(got, "skipped:") || !strings.Contains(got, "portal link") {
 		t.Fatalf("plan notice %q, want skipped with the portal link reason", got)
-	}
-}
-
-// On the pinned core alone, Texting's own token can't read a payment plan (getPaymentPlan
-// is delegated_viewer), so the payer isn't known: the notice is recorded skipped with the
-// reason, and nothing goes to the primary client in the payer's place.
-func TestPlanNoticeWithoutPlanReadIsSkipped(t *testing.T) {
-	k, w := setup(t)
-	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
-	k.EnablePaymentPlans()
-	k.Admin.Must(http.StatusCreated, "POST", "/api/v1/contact-emails", map[string]any{
-		"contact_id": w.Avery, "label": "home", "email": "avery.sample@example.test", "primary": true})
-	plan := k.OfferPaymentPlan(w.Matter, w.Avery, 60000, 0, 2, "month", planFirstOn())
-	k.tick()
-	k.tick()
-	if n := len(k.fakes[providerA].Sends()); n != 0 {
-		t.Fatalf("%d texts went with no plan read, want none", n)
-	}
-	got := k.str(`SELECT state||':'||COALESCE(detail,'') FROM reminder_schedule WHERE record_id=$1`, plan.ID)
-	if !strings.HasPrefix(got, "skipped:") || !strings.Contains(got, "payer") {
-		t.Fatalf("plan notice %q, want skipped because the payer can't be read", got)
 	}
 }

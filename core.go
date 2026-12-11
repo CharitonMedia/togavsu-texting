@@ -416,29 +416,38 @@ func primaryClient(ps []matterParty) string {
 	return ""
 }
 
+// phoneContact is one contact the core's phone lookup found: its id, and whether it is a
+// party on a matter walled from Texting (has_hidden_matters), which the lookup and the
+// matter parties list otherwise leave out without saying so.
+type phoneContact struct {
+	ID     string
+	Hidden bool
+}
+
 // lookupPhone is every contact holding the number, from the core's CORE-43 lookup
 // (GET /api/v1/contacts/lookup-phone) with Texting's own bearer. The core returns a
 // contact whose only matters are walled from Texting too, with no matter, so the matcher
 // can still name the contact and leave the text in triage. Only the matcher uses it: a
 // viewer's read goes through contactsByPhone, where the core's contact access applies.
-func (s *Server) lookupPhone(ctx context.Context, e164 string) ([]string, error) {
+func (s *Server) lookupPhone(ctx context.Context, e164 string) ([]phoneContact, error) {
 	if !validE164(e164) {
-		return []string{}, nil
+		return []phoneContact{}, nil
 	}
 	var out struct {
 		Data []struct {
-			ContactID string `json:"contact_id"`
+			ContactID        string `json:"contact_id"`
+			HasHiddenMatters bool   `json:"has_hidden_matters"`
 		} `json:"data"`
 	}
 	if err := s.call(ctx, http.MethodGet, "/api/v1/contacts/lookup-phone?"+url.Values{"e164": {e164}}.Encode(), "", nil, &out); err != nil {
 		return nil, err
 	}
-	found := make([]string, zero, len(out.Data))
+	found := make([]phoneContact, zero, len(out.Data))
 	for _, c := range out.Data {
 		if c.ContactID == "" {
 			return nil, errors.New("the core's phone lookup returned a contact with no id")
 		}
-		found = append(found, c.ContactID)
+		found = append(found, phoneContact{ID: c.ContactID, Hidden: c.HasHiddenMatters})
 	}
 	return found, nil
 }
