@@ -62,6 +62,10 @@ func formRequest(r *http.Request) bool {
 
 var errNoViewer = errors.New("sign in through Togavsu")
 
+// errCoreDown is a context check the core couldn't answer (unreachable, or a 5xx). It is
+// not a refusal of the token, so the caller is told to try again, not to sign in.
+var errCoreDown = errors.New("togavsu didn't answer the context check")
+
 func (s *Server) viewer(r *http.Request) (viewer, error) {
 	tok := contextToken(r)
 	if tok == "" {
@@ -83,6 +87,10 @@ func (s *Server) verifyContext(ctx context.Context, tok, csrf string) (viewer, e
 		MatterID *string  `json:"matter_id"`
 	}
 	if err := s.call(ctx, http.MethodPost, "/api/v1/modules/"+ID+"/context-tokens/verify", tok, nil, &out); err != nil {
+		var ae *apiError
+		if !errors.As(err, &ae) || ae.Status >= http.StatusInternalServerError {
+			return viewer{}, errCoreDown
+		}
 		return viewer{}, errNoViewer
 	}
 	v := viewer{UserID: out.UserID, Roles: out.Roles, Token: tok, SessionCSRF: csrf}
@@ -108,6 +116,10 @@ func notFound() error {
 	return &inputError{Status: http.StatusNotFound, Code: "not_found", Msg: "That isn't here, or you don't have access to it."}
 }
 
+func coreUnavailable() error {
+	return &inputError{Status: http.StatusServiceUnavailable, Code: "core_unavailable", Msg: "Togavsu didn't answer. Try again in a minute."}
+}
+
 func unprocessable(msg string) error {
 	return &inputError{Status: http.StatusUnprocessableEntity, Code: "validation_failed", Msg: msg}
 }
@@ -130,6 +142,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func (s *Server) guard(adminOnly bool, h func(http.ResponseWriter, *http.Request, viewer)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.viewer(r)
+		if errors.Is(err, errCoreDown) {
+			s.fail(w, r, coreUnavailable())
+			return
+		}
 		if err != nil {
 			s.fail(w, r, &inputError{Status: http.StatusUnauthorized, Code: "unauthorized", Msg: "Open Texting from Togavsu so it knows who you are."})
 			return

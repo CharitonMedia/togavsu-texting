@@ -177,6 +177,16 @@ func TestLayoutAgentEndpointsAndHiddenTexts(t *testing.T) {
 	if unread() == 0 {
 		t.Fatal("opening the conversation with its texts hidden marked it read")
 	}
+	// The same screen opened with the context header alone (no context in the address)
+	// still reads the person's arrangement: the setup bar is there, Texts stays hidden,
+	// and nothing is marked read.
+	hdr := k.As(coretest.Staff).Do(http.MethodGet, "/m/"+texting.ID+"/conversations/"+conv, nil, texting.ContextHeader, k.ctx(coretest.Staff, ""))
+	if hdr.Code != http.StatusOK || strings.Contains(drawnPanels(hdr.Body), "texts") || !strings.Contains(hdr.Body, `class="page-setups"`) {
+		t.Fatalf("header-only screen: %d %q", hdr.Code, drawnPanels(hdr.Body))
+	}
+	if unread() == 0 {
+		t.Fatal("a header-only open with the texts hidden marked it read")
+	}
 
 	k.want(k.do(coretest.Staff, http.MethodPost, "/api/layouts/thread/panels/texts/show", map[string]any{}), http.StatusOK)
 	k.want(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), http.StatusOK)

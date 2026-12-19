@@ -35,6 +35,11 @@ var (
 	oneMinute      = nanosPerSecond * time.Duration(secondsPerMinute)
 	oneHour        = oneMinute * time.Duration(minutesPerHour)
 	oneDay         = oneHour * time.Duration(hoursPerDay)
+	// layoutWait is the longest a screen waits for the core to answer the viewer's
+	// arrangement. Past it the screen draws its panels in the manifest's order with no
+	// setup bar, so a core that takes the call and never answers can't hold a screen
+	// open. It bounds only the layout read, never the screen's data reads.
+	layoutWait = nanosPerSecond * time.Duration(three)
 )
 
 const (
