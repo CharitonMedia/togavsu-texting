@@ -3,6 +3,7 @@ package acceptance
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -52,9 +53,8 @@ type futureCore struct {
 	noSignature bool
 	linkReads   []linkRead
 	// planRead, when set, answers GET /api/v1/payment-plans/{id} on Texting's own token
-	// (no viewer context), which the pinned core refuses as a delegated_viewer operation.
-	// It stands for the owed service read of a plan (package/pending.yaml) and returns the
-	// status and body the real core gives a staff reader.
+	// (no viewer context) in place of the core's service read, for a plan the core doesn't
+	// hold or a read the core refuses.
 	planRead func(id string) (int, string)
 }
 
@@ -157,8 +157,9 @@ func (f *futureCore) goneMatter(id string) {
 	f.mu.Unlock()
 }
 
-// hideFromModule makes the core refuse the matter to Texting's own principal, as a wall
-// or a race would, while people still read it with their own context.
+// hideFromModule makes the core refuse the matter to Texting's own principal, as a race
+// would, while people still read it with their own context: a read of the matter, and an
+// upload filed on it, without a viewer context answer not found.
 func (f *futureCore) hideFromModule(id string) {
 	f.mu.Lock()
 	f.hidden[id] = true
@@ -194,6 +195,19 @@ func (f *futureCore) injected(w http.ResponseWriter, r *http.Request) bool {
 	if f.serveDecoys(w, r) {
 		return true
 	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/file-uploads" && r.Header.Get(texting.ContextHeader) == "" && len(f.hidden) > 0 {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var start struct {
+			MatterID string `json:"matter_id"`
+		}
+		if json.Unmarshal(body, &start) == nil && f.hidden[start.MatterID] {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "not_found", "message": "That isn't here."})
+			return true
+		}
+	}
 	id, isMatter := strings.CutPrefix(r.URL.Path, "/api/v1/matters/")
 	if isMatter && !strings.Contains(id, "/") && r.Method == http.MethodGet && (f.gone[id] || f.hidden[id] && r.Header.Get(texting.ContextHeader) == "") {
 		w.Header().Set("Content-Type", "application/json")
@@ -214,8 +228,8 @@ func (f *futureCore) beforeNext(method, path string, fn func()) {
 	f.mu.Unlock()
 }
 
-// servePlanReads turns on the owed service read of a payment plan; read gives the core's
-// answer for a plan id.
+// servePlanReads answers the service read of a payment plan in the core's place; read
+// gives the answer for a plan id.
 func (f *futureCore) servePlanReads(read func(id string) (int, string)) {
 	f.mu.Lock()
 	f.planRead = read

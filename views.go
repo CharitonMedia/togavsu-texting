@@ -95,7 +95,7 @@ type consentView struct {
 }
 
 // access caches the core's answers for one request, so each matter and contact is
-// checked once with the viewer's own context: walls and roles are the core's.
+// checked once with the viewer's own context: roles are the core's.
 type access struct {
 	s        *Server
 	tok      string
@@ -191,23 +191,13 @@ func (s *Server) directory(ctx context.Context, tok string) ([]userView, error) 
 }
 
 // visible fills names and reports whether the viewer may see the conversation: a linked
-// matter or contact must be readable with the viewer's own context. An unlinked
-// conversation whose contact has matters the core refused to show the matcher is shown
-// only to a viewer who can read each of them.
+// matter or contact must be readable with the viewer's own context.
 func (a *access) visible(ctx context.Context, c convRow) (convView, bool, error) {
 	v := convView{ID: c.ID, Outside: c.Outside, Display: displayPhone(c.Outside), ContactID: c.ContactID, MatterID: c.MatterID,
 		State: c.State, LinkedBy: c.LinkedBy, AssignedID: c.Assigned, Unread: c.Unread, NumberE164: c.NumberE164,
 		NumberLabel: c.NumberLabel, Shared: c.Shared, NumberUserID: c.NumberUser, Provider: c.Provider}
 	if c.LastAt.Valid {
 		v.LastAt = c.LastAt.Time
-	}
-	if c.MatterID == "" {
-		for _, id := range c.HiddenMatters {
-			m, err := a.matter(ctx, id)
-			if err != nil || m == nil {
-				return v, false, err
-			}
-		}
 	}
 	if c.MatterID != "" {
 		m, err := a.matter(ctx, c.MatterID)
@@ -577,7 +567,7 @@ func (s *Server) filingInfo(ctx context.Context, convID string, out []messageVie
 }
 
 // candidates are the contacts holding the number and their open matters, read with the
-// viewer's context so walls apply.
+// viewer's context.
 func (s *Server) candidates(ctx context.Context, tok, e164 string) ([]candidate, error) {
 	ids, err := s.contactsByPhone(ctx, tok, e164)
 	if err != nil {

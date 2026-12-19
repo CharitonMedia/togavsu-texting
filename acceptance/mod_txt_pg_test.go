@@ -384,54 +384,27 @@ func TestModTxt09OnlySharedFiles(t *testing.T) {
 	}
 }
 
-// MOD-TXT-10: a walled matter's conversation, messages, unread count and files are
-// invisible outside the wall, and sms.send.v1 for that user answers not_allowed.
-func TestModTxt10WalledMatter(t *testing.T) {
+// MOD-TXT-10: every firm user sees every matter's conversation, its messages and its
+// unread count, and sms.send.v1 with a staff user's context sends on the matter.
+func TestModTxt10FirmUsersSeeEveryMatter(t *testing.T) {
 	k, w := setup(t)
-	k.received(providerA, "a-in-10", averyNumber, "Private question about the case")
+	k.received(providerA, "a-in-10", averyNumber, "A question about the case")
 	conv := k.convFor(averyNumber)
-	k.Wall(w.Matter, k.Attorney)
-	k.received(providerA, "a-in-10b", averyNumber, "Another private question")
-	// Unassigned conversations on a shared number show for everyone with access.
-	if hasConv(k.convs(coretest.Staff, ""), conv) || hasConv(k.convs(coretest.Staff, "shared"), conv) {
-		t.Fatal("the inbox lists a walled conversation to staff outside the wall")
-	}
-	if !hasConv(k.convs(coretest.Attorney, ""), conv) {
-		t.Fatal("the attorney inside the wall can't see the conversation")
-	}
-	for _, p := range []string{"/api/conversations/" + conv, "/conversations/" + conv, "/api/matters/" + w.Matter + "/conversations"} {
-		if r := k.do(coretest.Staff, "GET", p, nil); r.Code != http.StatusNotFound {
-			t.Fatalf("%s: %d %s", p, r.Code, r.Body)
+	for _, who := range []string{coretest.Staff, coretest.Attorney, coretest.Admin} {
+		if !hasConv(k.convs(who, ""), conv) {
+			t.Fatalf("%s doesn't see the conversation", who)
 		}
 	}
-	for _, p := range []string{"/api/contacts/" + w.Avery + "/conversations", "/api/unread", "/widget/unread", "/", "/?filter=triage"} {
-		r := k.do(coretest.Staff, "GET", p, nil)
-		if strings.Contains(r.Body, conv) || strings.Contains(r.Body, "private question") || strings.Contains(r.Body, "Private question") {
-			t.Fatalf("%s shows the walled conversation: %s", p, r.Body)
-		}
+	for _, p := range []string{"/api/conversations/" + conv, "/conversations/" + conv, "/api/matters/" + w.Matter + "/conversations", "/matter?matter_id=" + w.Matter} {
+		k.want(k.do(coretest.Staff, "GET", p, nil), http.StatusOK)
 	}
-	var unread struct {
-		Unread int `json:"unread"`
+	r := k.do(coretest.Staff, "GET", "/api/contacts/"+w.Avery+"/conversations", nil)
+	if !strings.Contains(r.Body, conv) {
+		t.Fatalf("the contact's conversations don't list it for staff: %s", r.Body)
 	}
-	k.decode(k.want(k.do(coretest.Staff, "GET", "/api/unread", nil), http.StatusOK), &unread)
-	if unread.Unread != 0 {
-		t.Fatalf("unread outside the wall %d", unread.Unread)
-	}
-	for _, p := range []string{"/api/conversations/" + conv + "/send", "/api/conversations/" + conv + "/link", "/api/conversations/" + conv + "/done"} {
-		if r := k.do(coretest.Staff, "POST", p, map[string]any{"body": "x", "matter_id": w.Matter}); r.Code != http.StatusNotFound {
-			t.Fatalf("POST %s outside the wall: %d", p, r.Code)
-		}
-	}
-	if r := k.do(coretest.Staff, "GET", "/matter?matter_id="+w.Matter, nil); r.Code != http.StatusNotFound {
-		t.Fatalf("matter tab outside the wall: %d", r.Code)
-	}
-	if code := errCode(k.smsSend(coretest.Staff, uuid(), map[string]any{"contact_id": w.Avery, "matter_id": w.Matter, "body": "x", "kind": "message"})); code != "not_allowed" {
-		t.Fatalf("sms.send.v1 outside the wall: %s", code)
-	}
-	// Inside the wall the timeline catches up when the attorney opens the thread.
-	k.want(k.do(coretest.Attorney, "GET", "/conversations/"+conv, nil), http.StatusOK)
-	if n := k.timeline(w.Matter, "texting.message_in"); n != 2 {
-		t.Fatalf("%d timeline events after the attorney opened the thread, want 2", n)
+	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	if out := k.smsSend(coretest.Staff, uuid(), map[string]any{"contact_id": w.Avery, "matter_id": w.Matter, "body": "We got your question.", "kind": "message"}); errCode(out) != "" {
+		t.Fatalf("sms.send.v1 for staff: %v", out)
 	}
 }
 

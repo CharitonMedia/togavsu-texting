@@ -21,23 +21,16 @@ type convRow struct {
 	Unread                                                                int
 	Provider, ProviderNumberID, NumberE164, NumberLabel, NumberUser       string
 	Shared                                                                bool
-	// HiddenMatters are the contact's matters the core refused to show the matcher.
-	HiddenMatters []string
 }
 
 const convSelect = `SELECT c.id,c.number_id,c.outside_e164,COALESCE(c.contact_id,''),COALESCE(c.matter_id,''),c.state,c.linked_by,COALESCE(c.assigned_user_id,''),
-	c.last_message_at,c.unread_count,n.provider,n.provider_number_id,n.e164,n.label,COALESCE(n.user_id,''),n.shared,
-	array_to_string(c.hidden_matter_ids,',')
+	c.last_message_at,c.unread_count,n.provider,n.provider_number_id,n.e164,n.label,COALESCE(n.user_id,''),n.shared
 	FROM conversations c JOIN numbers n ON n.id=c.number_id`
 
 func scanConv(sc interface{ Scan(...any) error }) (convRow, error) {
 	var c convRow
-	var hidden string
 	err := sc.Scan(&c.ID, &c.NumberID, &c.Outside, &c.ContactID, &c.MatterID, &c.State, &c.LinkedBy, &c.Assigned,
-		&c.LastAt, &c.Unread, &c.Provider, &c.ProviderNumberID, &c.NumberE164, &c.NumberLabel, &c.NumberUser, &c.Shared, &hidden)
-	if hidden != "" {
-		c.HiddenMatters = strings.Split(hidden, ",")
-	}
+		&c.LastAt, &c.Unread, &c.Provider, &c.ProviderNumberID, &c.NumberE164, &c.NumberLabel, &c.NumberUser, &c.Shared)
 	return c, err
 }
 
@@ -1603,8 +1596,8 @@ const (
 )
 
 // writeTimeline adds texting.message_in or texting.message_out to the matter's timeline.
-// A walled matter refuses the module's own token; the event waits for someone inside the
-// wall to open the conversation, and is written with their context then.
+// If the core refuses the module's own token, the event waits for a firm user to open the
+// conversation, and is written with their context then.
 func (s *Server) writeTimeline(ctx context.Context, tok, msgID string) {
 	var dir, body, matter, state string
 	if err := s.c.DB.QueryRowContext(ctx, `SELECT m.direction,m.body,COALESCE(c.matter_id,''),m.timeline_state FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=$1`, msgID).
@@ -1629,8 +1622,7 @@ func (s *Server) writeTimeline(ctx context.Context, tok, msgID string) {
 }
 
 // catchUp writes the waiting timeline events, files the staged pictures and files every
-// due text of a linked conversation as a record, with the viewer's context so a walled
-// matter accepts them.
+// due text of a linked conversation as a record, with the viewer's context.
 func (s *Server) catchUp(ctx context.Context, tok, convID string) {
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT id FROM messages WHERE conversation_id=$1 AND timeline_state='pending' AND status NOT IN ('held','scheduled','cancelled','failed','sending') ORDER BY created_at`, convID)
 	if err != nil {

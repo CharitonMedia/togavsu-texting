@@ -173,9 +173,9 @@ func itoa(n int) string {
 }
 
 // fileStaged files a linked conversation's staged pictures as core record files on its
-// matter, so nobody can change or delete them. A walled matter refuses the module's own
-// token; they wait for a viewer inside the wall, and a try whose answer was lost is found
-// on the matter rather than filed twice. It returns the first failure, or nil when every
+// matter, so nobody can change or delete them. If the core refuses the module's own
+// token, they wait for a firm user's context, and a try whose answer was lost is found on
+// the matter rather than filed twice. It returns the first failure, or nil when every
 // picture it could claim is filed.
 func (s *Server) fileStaged(ctx context.Context, tok, convID string) error {
 	var matter sql.NullString
