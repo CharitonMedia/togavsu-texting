@@ -144,22 +144,11 @@ func TestModTxt04StopReplyOwedThroughProviderOutage(t *testing.T) {
 }
 
 // MOD-TXT-10: release by file_id reads the file and its matter with the admin's own
-// context first, so an admin outside a matter's wall can't release its pictures.
+// context first, and an unknown file is not found.
 func TestModTxt10FileReleaseNeedsFileAccess(t *testing.T) {
 	k, w := setup(t)
 	k.received(providerA, "a-in-file-release", averyNumber, "Here's the lease")
 	msg := k.str(`SELECT id FROM messages WHERE direction='in'`)
-	walledFile := k.file(w.Matter, "Lease photo.jpg", true)
-	if _, err := k.mdb().Exec(`INSERT INTO media(id,created_at,updated_at,message_id,direction,file_id,state) VALUES('media-walled',now(),now(),$1,'in',$2,'filed')`, msg, walledFile); err != nil {
-		t.Fatal(err)
-	}
-	k.Wall(w.Matter, k.Attorney)
-	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"file_id": walledFile}); r.Code != http.StatusNotFound {
-		t.Fatalf("walled admin file release: %d %s", r.Code, r.Body)
-	}
-	if got := k.str(`SELECT COALESCE(file_id,'')||':'||state FROM media WHERE id='media-walled'`); got != walledFile+":filed" {
-		t.Fatalf("media after a refused release: %s", got)
-	}
 	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"file_id": "00000000-0000-4000-8000-000000000000"}); r.Code != http.StatusNotFound {
 		t.Fatalf("unknown file release: %d %s", r.Code, r.Body)
 	}

@@ -125,7 +125,7 @@ func (s *Server) smsSendWork(ctx context.Context, sender, requestID, tok string,
 		return contractErr("invalid_input", msg, nil)
 	}
 	// The forwarded viewer context decides access; without one, the module's own
-	// service access applies, which never reaches a walled matter.
+	// service access applies.
 	if tok != "" {
 		if _, err := s.verifyContext(ctx, tok, ""); err != nil {
 			return contractErr("not_allowed", "The viewer context doesn't verify.", nil)

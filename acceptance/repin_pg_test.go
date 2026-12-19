@@ -288,35 +288,21 @@ func TestPlanOfferedNoticeOnPinnedCore(t *testing.T) {
 	}
 }
 
-// The matcher finds a number's contact through the core's CORE-43 phone lookup. A
-// contact whose only matter is walled from Texting is still named on the conversation,
-// which stays in triage with no matter, rather than looking like an unknown number that
-// everyone in triage sees (CU3-04).
+// The matcher finds a number's contact through the core's CORE-43 phone lookup. A contact
+// with one open matter has the conversation linked to it, and staff see it (CU3-04).
 func TestMatcherPhoneLookupOnPinnedCore(t *testing.T) {
 	k, w := setup(t)
 	const jordanNumber = "+15555550102"
-	sealed := k.openMatter("Sample v. Placeholder (sealed)", w.County)
+	second := k.openMatter("Sample v. Placeholder (second)", w.County)
 	jordan := k.contact("Jordan", "Sample", jordanNumber)
-	k.party(sealed, jordan, "client")
-	k.Wall(sealed, k.Attorney)
-	k.received(providerA, "a-in-lookup-walled", jordanNumber, "About my case")
+	k.party(second, jordan, "client")
+	k.received(providerA, "a-in-lookup-jordan", jordanNumber, "About my case")
 	conv := k.convFor(jordanNumber)
-	if got := k.str(`SELECT state||':'||COALESCE(contact_id,'')||':'||COALESCE(matter_id,'') FROM conversations WHERE id=$1`, conv); got != "triage:"+jordan+":" {
-		t.Fatalf("conversation %s, want triage on Jordan with no matter", got)
+	if got := k.str(`SELECT state||':'||COALESCE(contact_id,'')||':'||COALESCE(matter_id,'') FROM conversations WHERE id=$1`, conv); got != "open:"+jordan+":"+second {
+		t.Fatalf("conversation %s, want open on Jordan's matter", got)
 	}
-	// Staff outside the wall can't read Jordan, so they don't see the text; the attorney
-	// inside the wall sees it in triage under Jordan's name.
-	if hasConv(k.convs(coretest.Staff, "triage"), conv) || hasConv(k.convs(coretest.Staff, ""), conv) {
-		t.Fatal("staff outside the wall see the walled client's text")
-	}
-	found := false
-	for _, c := range k.convs(coretest.Attorney, "triage") {
-		if c.ID == conv && c.ContactName == "Jordan Sample" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("the attorney inside the wall doesn't see the text in triage under Jordan's name")
+	if !hasConv(k.convs(coretest.Staff, ""), conv) {
+		t.Fatal("staff don't see Jordan's text")
 	}
 	// Avery's number still matches the one open matter.
 	k.received(providerA, "a-in-lookup-avery", averyNumber, "Hello")

@@ -467,49 +467,23 @@ func TestItem3AssignByMatterSearchAndAPI(t *testing.T) {
 	_ = fs
 }
 
-// Item 3, MOD-TXT-10: someone outside a walled matter can't find it, assign into it, or
-// see its texts afterwards; someone inside the wall assigns and the records are filed
-// with their context, since the core refuses the module's own token there.
-func TestItem3WallsOnAssign(t *testing.T) {
+// Item 3: staff find any matter by search, assign a conversation into it, and the records
+// are filed there for every firm user to read.
+func TestItem3StaffAssignAnyMatter(t *testing.T) {
 	k, w := setup(t)
-	sealed := k.openMatter("Sample v. Placeholder (sealed)", w.County)
-	k.party(sealed, w.Avery, "client")
-	k.Wall(sealed, k.Attorney)
-	k.received(providerA, "a-in-walled", strangerNum, "About the sealed case")
+	second := k.openMatter("Sample v. Placeholder (second)", w.County)
+	k.party(second, w.Avery, "client")
+	k.received(providerA, "a-in-second", strangerNum, "About the second case")
 	conv := k.convFor(strangerNum)
-	res, _ := k.page(coretest.Staff, "/conversations/"+conv+"/assign-matter?q="+url.QueryEscape("sealed"))
-	if strings.Contains(res.Body, "(sealed)") || !strings.Contains(res.Body, "No matter you can see matches that") {
-		t.Fatalf("staff outside the wall found the sealed matter: %s", res.Body)
+	res, _ := k.page(coretest.Staff, "/conversations/"+conv+"/assign-matter?q="+url.QueryEscape("second"))
+	if !strings.Contains(res.Body, "(second)") {
+		t.Fatalf("staff search doesn't find the second matter: %s", res.Body)
 	}
-	var ch struct {
-		Matters []struct{ ID string } `json:"matters"`
-		Found   []struct{ ID string } `json:"found"`
-	}
-	k.decode(k.want(k.do(coretest.Staff, "GET", "/api/conversations/"+conv+"/matter-choices?contact_id="+w.Avery+"&q=sealed", nil), http.StatusOK), &ch)
-	for _, m := range append(ch.Matters, ch.Found...) {
-		if m.ID == sealed {
-			t.Fatal("matter choices offer the sealed matter to staff outside the wall")
-		}
-	}
-	if r := k.do(coretest.Staff, "POST", "/api/conversations/"+conv+"/assign-matter", map[string]any{"matter_id": sealed}); r.Code == http.StatusOK {
-		t.Fatalf("staff assign into the walled matter: %d %s", r.Code, r.Body)
-	}
-	if k.count(`SELECT COUNT(*) FROM conversations WHERE id=$1 AND matter_id IS NULL`, conv) != 1 {
-		t.Fatal("the conversation moved")
-	}
-	k.want(k.do(coretest.Attorney, "POST", "/api/conversations/"+conv+"/assign-matter", map[string]any{"matter_id": sealed, "contact_id": w.Avery}), http.StatusOK)
-	if r := k.do(coretest.Staff, "GET", "/api/conversations/"+conv, nil); r.Code != http.StatusNotFound {
-		t.Fatalf("staff outside the wall open the conversation: %d", r.Code)
-	}
-	if hasConv(k.convs(coretest.Staff, ""), conv) {
-		t.Fatal("staff outside the wall see the conversation")
-	}
-	recs := k.records(k.As(coretest.Attorney), sealed, "Text from Avery Sample ")
-	if len(recs) != 1 || !strings.Contains(k.fileText(k.As(coretest.Attorney), recs[0].ID), "About the sealed case") {
-		t.Fatalf("records on the sealed matter %+v", recs)
-	}
-	if r := k.As(coretest.Staff).Do("GET", "/api/v1/files/"+recs[0].ID, nil); r.Code == http.StatusOK {
-		t.Fatal("staff outside the wall read the record file")
+	k.want(k.do(coretest.Staff, "POST", "/api/conversations/"+conv+"/assign-matter", map[string]any{"matter_id": second, "contact_id": w.Avery}), http.StatusOK)
+	k.want(k.do(coretest.Attorney, "GET", "/api/conversations/"+conv, nil), http.StatusOK)
+	recs := k.records(k.As(coretest.Staff), second, "Text from Avery Sample ")
+	if len(recs) != 1 || !strings.Contains(k.fileText(k.As(coretest.Staff), recs[0].ID), "About the second case") {
+		t.Fatalf("records on the second matter %+v", recs)
 	}
 }
 

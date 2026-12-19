@@ -101,14 +101,10 @@ in a common top-level domain (example.com, sign.example.test); an email address'
 and ordinary prose such as "Dr. Smith", "9 a.m." or "St.Louis" pass.
 
 The matcher finds the contacts holding an incoming number through the core's phone lookup
-(CORE-43, GET /api/v1/contacts/lookup-phone). A contact whose only matters are walled from
-Texting comes back with no matter, so the text waits in triage under that contact, seen
-only by people who can read the contact, rather than as an unknown number. Viewer reads
-(triage candidates, assign, consent on a bare number) still list contacts with the
-viewer's own access. A contact with one open matter Texting can read and another matter
-walled from it is linked to the open matter, because neither the lookup nor the matter
-parties list says a matter was left out; the core signal this needs is held in
-package/pending.yaml.
+(CORE-43, GET /api/v1/contacts/lookup-phone). When exactly one contact holds the number
+and that contact has exactly one open or on-hold matter, the conversation goes to that
+matter; anything else waits in triage under the contact. Viewer reads (triage candidates,
+assign, consent on a bare number) list contacts with the viewer's access.
 
 Payment plan notices follow payments.plan_offered and payments.plan_occurrence_failed,
 which the core sends only to a module with payments:read; each carries the core's plan or
