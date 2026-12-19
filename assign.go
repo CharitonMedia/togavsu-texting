@@ -12,7 +12,7 @@ import (
 
 // assignChoices is what the Assign to matter page offers: the contacts that hold the
 // number or match a search, the picked contact's matters, and matters found by search.
-// Every read uses the viewer's context, so the core's walls decide what is offered.
+// Every read uses the viewer's context, so the core decides what is offered.
 type assignChoices struct {
 	Contacts []contactChoice `json:"contacts"`
 	Contact  *contactChoice  `json:"contact,omitempty"`

@@ -450,8 +450,8 @@ func mayHaveFiled(err error) bool {
 	return true
 }
 
-// codeRefused marks a failure where the core refused Texting (a walled matter): only a
-// viewer inside the wall can file it.
+// codeRefused marks a failure where the core refused Texting's own token: it is filed
+// with the context of the next firm user who opens the conversation.
 const codeRefused = "refused"
 
 func failureKind(err error) string {
@@ -477,7 +477,7 @@ func filingReason(err error) string {
 	case errors.Is(err, errStillLooking):
 		return "An earlier try may have filed it without Togavsu's answer coming back, so Texting is checking the matter's files for that copy, a few at a time. It's filed once that check is done."
 	case code == "forbidden" || code == "not_found" || isRefused(err):
-		return "Togavsu didn't let Texting file it on the matter, which happens on a walled matter. It's filed when someone who works on the matter opens this conversation."
+		return "Togavsu didn't let Texting file it on the matter. It's filed when someone at the firm opens this conversation, and Texting tries again once a day."
 	case code == "core_unavailable" || code == "unavailable" || (errors.As(err, &ae) && ae.Status >= http.StatusInternalServerError):
 		return "Togavsu didn't answer. Texting tries again with the next text or status, and once a day."
 	case code != "" && code != "error":
@@ -658,8 +658,8 @@ type recordCtx struct {
 	label string
 }
 
-// recordContext reads the firm, the matter and the contact with tok, so a walled matter
-// is read only by someone inside the wall.
+// recordContext reads the firm, the matter and the contact with tok: a viewer's context,
+// or Texting's own token when tok is empty.
 func (s *Server) recordContext(ctx context.Context, tok string, f textFacts) (recordCtx, error) {
 	var rc recordCtx
 	var err error
@@ -1088,7 +1088,7 @@ func writeCarrier(b *strings.Builder, k int, c heldCarrier) {
 // --- Filing passes ---
 
 // fileConversation files every due text of a conversation and retries its queued
-// records, with tok so a walled matter takes them from someone inside the wall.
+// records, with tok so the core takes them with the viewer's context.
 func (s *Server) fileConversation(ctx context.Context, tok, convID string) {
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT m.id FROM messages m WHERE m.conversation_id=$1 AND (m.direction='in' OR m.provider_message_id IS NOT NULL)
 		AND (NOT EXISTS (SELECT 1 FROM record_files r WHERE r.message_id=m.id AND r.seq=0)
@@ -1167,9 +1167,8 @@ func (s *Server) fileDue(ctx context.Context) error {
 // retryQueued tries again the texts whose records aren't filed, least recently tried
 // first; limit 0 means all of them. Every try sets last_attempt_at, so one that keeps
 // failing moves to the back. The frequent pass (limit above 0) also passes by records the
-// core refused to Texting's own token (a walled matter): only someone inside the wall can
-// file them, and they are filed when such a person opens the conversation or assigns it.
-// The once-a-day pass (limit 0) still tries them, in case the wall is gone.
+// core refused to Texting's own token: they are filed when a firm user opens the
+// conversation or assigns it. The once-a-day pass (limit 0) still tries them.
 func (s *Server) retryQueued(ctx context.Context, limit int) {
 	ctx = withSettingsCache(ctx)
 	q := `SELECT message_id FROM record_files WHERE state='queued' GROUP BY message_id`

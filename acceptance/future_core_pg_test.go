@@ -157,8 +157,8 @@ func (f *futureCore) goneMatter(id string) {
 	f.mu.Unlock()
 }
 
-// hideFromModule makes the core refuse the matter to Texting's own principal, as a wall
-// or a race would, while people still read it with their own context.
+// hideFromModule makes the core refuse the matter to Texting's own principal, as a race
+// would, while people still read it with their own context.
 func (f *futureCore) hideFromModule(id string) {
 	f.mu.Lock()
 	f.hidden[id] = true

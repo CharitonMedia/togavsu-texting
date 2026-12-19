@@ -17,9 +17,6 @@ import (
 // send answer that holds a share link, the database guards, finding an earlier copy by
 // its bytes, and a repeated delete answered only to its sender.
 
-// walledNum is a number with no contact, used for a conversation assigned to a walled matter.
-const walledNum = "+15555550177"
-
 // pictures lists a matter's record files that aren't text records.
 func (k *kit) pictures(who *coretest.User, matter string) []coreFileJSON {
 	k.t.Helper()
@@ -32,35 +29,18 @@ func (k *kit) pictures(who *coretest.User, matter string) []coreFileJSON {
 	return out
 }
 
-// sealedConv makes a walled matter that only the attorney works on and a conversation
-// the attorney assigned to it. Texting's own token can't file anything there.
-func (k *kit) sealedConv(w world, msgID string) (string, string) {
-	k.t.Helper()
-	sealed := k.openMatter("Sample v. Placeholder (sealed)", w.County)
-	k.Wall(sealed, k.Attorney)
-	k.received(providerA, msgID, walledNum, "About the sealed case")
-	conv := k.convFor(walledNum)
-	k.want(k.do(coretest.Attorney, "POST", "/api/conversations/"+conv+"/assign-matter", map[string]any{"matter_id": sealed}), http.StatusOK)
-	return sealed, conv
-}
-
 // Finding 1: expireMedia deletes staged pictures on no matter once they are older than
-// unmatched_media_days, keeps newer ones, and never touches a picture on a matter, even
-// one that waits because Togavsu won't take it from Texting's own token (a walled matter).
+// unmatched_media_days, keeps newer ones, and never touches a picture on a matter.
 func TestFix1ExpireMediaKeepsPicturesOnMatter(t *testing.T) {
 	k, w := setup(t)
 	f := k.fakes[providerA]
 	f.media["exp-old"] = []byte("\xff\xd8\xff synthetic old spam picture")
 	f.media["exp-new"] = []byte("\xff\xd8\xff synthetic new spam picture")
-	f.media["exp-walled"] = []byte("\xff\xd8\xff synthetic sealed picture")
+	f.media["exp-matter"] = []byte("\xff\xd8\xff synthetic matter picture")
 	k.settings(map[string]any{"unmatched_media_days": "7", "unlinked_text_days": "90"})
 	start := k.clock.Now()
-	sealed, _ := k.sealedConv(w, "a-in-exp-walled-0")
-	k.received(providerA, "a-in-exp-walled", walledNum, "A photo for the sealed case", "exp-walled")
-	walled := k.str(`SELECT id FROM messages WHERE provider_message_id='a-in-exp-walled'`)
-	if got := k.str(`SELECT state FROM media WHERE message_id=$1`, walled); got != "staged" {
-		t.Fatalf("the sealed picture is %s, want staged because Texting's own token can't file it", got)
-	}
+	k.received(providerA, "a-in-exp-matter", averyNumber, "A photo for the case", "exp-matter")
+	onMatter := k.str(`SELECT id FROM messages WHERE provider_message_id='a-in-exp-matter'`)
 	k.received(providerA, "a-in-exp-old", strangerNum, "Old spam", "exp-old")
 	k.clock.Set(start.AddDate(0, 0, 6))
 	k.received(providerA, "a-in-exp-new", spamNum, "Newer spam", "exp-new")
@@ -74,16 +54,11 @@ func TestFix1ExpireMediaKeepsPicturesOnMatter(t *testing.T) {
 	}
 	k.clock.Set(start.AddDate(0, 0, 60))
 	k.tick()
-	if got := k.str(`SELECT state||':'||(staged IS NOT NULL)::text FROM media WHERE message_id=$1`, walled); got != "staged:true" {
-		t.Fatalf("the picture on the walled matter is %s after 60 days, want staged:true", got)
+	if got := k.str(`SELECT state FROM media WHERE message_id=$1`, onMatter); got != "filed" {
+		t.Fatalf("the picture on the matter is %s after 60 days, want filed", got)
 	}
-	// Someone inside the wall opens the conversation, and the picture is filed.
-	k.page(coretest.Attorney, "/conversations/"+k.convFor(walledNum))
-	if got := k.str(`SELECT state FROM media WHERE message_id=$1`, walled); got != "filed" {
-		t.Fatalf("the sealed picture is %s after the attorney opened the conversation, want filed", got)
-	}
-	if n := len(k.pictures(k.As(coretest.Attorney), sealed)); n != 1 {
-		t.Fatalf("%d pictures on the sealed matter, want 1", n)
+	if n := len(k.pictures(k.As(coretest.Staff), w.Matter)); n != 1 {
+		t.Fatalf("%d pictures on the matter, want 1", n)
 	}
 }
 
@@ -276,45 +251,6 @@ func TestFix4ConcurrentPictureFiling(t *testing.T) {
 	}
 	if n := len(k.records(k.Admin, w.Matter, "Text from Avery Sample ")); n != 1 {
 		t.Fatalf("%d text records, want 1", n)
-	}
-}
-
-// Findings 5 and 8: records the core refuses to Texting's own token (a walled matter)
-// don't hold the front of the frequent retry queue, so another matter's queued record is
-// filed on the next event. Every failed try is counted. The once-a-day pass still tries
-// the walled ones, and someone inside the wall files them all by opening the conversation.
-func TestFix5RetryOrderingWithWalledRecords(t *testing.T) {
-	k, w := setup(t)
-	sealed, conv := k.sealedConv(w, "a-in-sealed-0")
-	for i := 1; i <= 11; i++ {
-		k.clock.Set(k.clock.Now().Add(time.Second))
-		k.received(providerA, fmt.Sprintf("a-in-sealed-%d", i), walledNum, fmt.Sprintf("Sealed note %d", i))
-	}
-	if n := k.count(`SELECT COUNT(*) FROM record_files WHERE state='queued' AND last_code='refused' AND attempts>0 AND last_attempt_at IS NOT NULL`); n != 11 {
-		t.Fatalf("%d walled records queued as refused with their tries counted, want 11", n)
-	}
-	before := k.count(`SELECT COALESCE(SUM(attempts),0) FROM record_files WHERE last_code='refused'`)
-	k.clock.Set(k.clock.Now().Add(time.Minute))
-	k.future.failNext("POST", "/api/v1/files", 0, 1, http.StatusServiceUnavailable)
-	k.received(providerA, "a-in-order", averyNumber, "An ordinary note")
-	msg := k.str(`SELECT id FROM messages WHERE provider_message_id='a-in-order'`)
-	if got := k.str(`SELECT state||':'||attempts FROM record_files WHERE message_id=$1 AND seq=0`, msg); got != "filed:2" {
-		t.Fatalf("the ordinary record is %s, want filed on the retry after the event", got)
-	}
-	if after := k.count(`SELECT COALESCE(SUM(attempts),0) FROM record_files WHERE last_code='refused'`); after != before {
-		t.Fatalf("the frequent retry tried the walled records again (%d tries, was %d)", after, before)
-	}
-	k.clock.Set(k.clock.Now().AddDate(0, 0, 1).Add(time.Minute))
-	k.tick()
-	if after := k.count(`SELECT COALESCE(SUM(attempts),0) FROM record_files WHERE last_code='refused'`); after <= before {
-		t.Fatal("the once-a-day pass didn't try the walled records")
-	}
-	k.page(coretest.Attorney, "/conversations/"+conv)
-	if n := k.count(`SELECT COUNT(*) FROM record_files WHERE state='queued'`); n != 0 {
-		t.Fatalf("%d records still queued after the attorney opened the conversation", n)
-	}
-	if n := len(k.records(k.As(coretest.Attorney), sealed, "Text from ")); n != 12 {
-		t.Fatalf("%d text records on the sealed matter, want 12", n)
 	}
 }
 

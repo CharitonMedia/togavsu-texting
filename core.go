@@ -417,10 +417,9 @@ func primaryClient(ps []matterParty) string {
 }
 
 // lookupPhone is every contact holding the number, from the core's CORE-43 lookup
-// (GET /api/v1/contacts/lookup-phone) with Texting's own bearer. The core returns a
-// contact whose only matters are walled from Texting too, with no matter, so the matcher
-// can still name the contact and leave the text in triage. Only the matcher uses it: a
-// viewer's read goes through contactsByPhone, where the core's contact access applies.
+// (GET /api/v1/contacts/lookup-phone) with Texting's own bearer. Only the matcher uses
+// it: a viewer's read goes through contactsByPhone, where the core's contact access
+// applies.
 func (s *Server) lookupPhone(ctx context.Context, e164 string) ([]string, error) {
 	if !validE164(e164) {
 		return []string{}, nil
