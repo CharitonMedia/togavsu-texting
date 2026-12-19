@@ -82,6 +82,13 @@ type screen struct {
 // nothing to draw in (a list with no rows, a step that doesn't apply); they leave the
 // view, so the Customize buttons move past only panels the person can see.
 func (s *Server) screen(r *http.Request, v viewer, page string, skip ...string) screen {
+	return s.arrangement(r, v, page).without(skip...)
+}
+
+// arrangement reads the viewer's arrangement of page, waiting at most layoutWait. A
+// screen that checks access before it reads data reads the arrangement first, so the
+// wait never falls between the access check and the reads it approved.
+func (s *Server) arrangement(r *http.Request, v viewer, page string) screen {
 	lr, cancel := layoutRequest(r, v)
 	lv, err := modulekit.LayoutViewFor(lr, s.layoutClient(), page, layoutAction)
 	cancel()
@@ -94,20 +101,26 @@ func (s *Server) screen(r *http.Request, v viewer, page string, skip ...string) 
 		// form post carries the form's csrf field instead (viewer).
 		lv.CSRF = v.SessionCSRF
 	}
-	if len(skip) > zero {
-		drop := map[string]bool{}
-		for _, id := range skip {
-			drop[id] = true
-		}
-		var keep []modulekit.LayoutPanel
-		for _, p := range lv.Arrangement.Panels {
-			if !drop[p.ID] {
-				keep = append(keep, p)
-			}
-		}
-		lv.Arrangement.Panels = keep
-	}
 	return screen{Page: page, v: lv, live: live}
+}
+
+// without leaves out the panels skip names (see screen).
+func (sc screen) without(skip ...string) screen {
+	if len(skip) == zero {
+		return sc
+	}
+	drop := map[string]bool{}
+	for _, id := range skip {
+		drop[id] = true
+	}
+	var keep []modulekit.LayoutPanel
+	for _, p := range sc.v.Arrangement.Panels {
+		if !drop[p.ID] {
+			keep = append(keep, p)
+		}
+	}
+	sc.v.Arrangement.Panels = keep
+	return sc
 }
 
 // layoutRequest is r as the kit reads it for the layout: the verified viewer token in

@@ -39,10 +39,10 @@ func drawnPanels(body string) string {
 // the screen in the standard order with no setup bar.
 func TestScreensArrangePerPerson(t *testing.T) {
 	k, w := setup(t)
-	list := k.want(k.As(coretest.Staff).Do(http.MethodGet, "/api/v1/layout-pages?limit=200", nil), http.StatusOK)
+	list := k.quiet(k.As(coretest.Staff).Do(http.MethodGet, "/api/v1/layout-pages?limit=200", nil), http.StatusOK)
 	for _, page := range []string{"inbox", "thread", "matter", "contact", "admin", "assign"} {
 		if !strings.Contains(list.Body, `"id":"`+modulekit.LayoutPageID(texting.ID, page)+`"`) {
-			t.Fatalf("page %s is not listed: %s", page, list.Body)
+			t.Fatalf("page %s is not listed", page)
 		}
 	}
 	k.received(providerA, "a-in-l1", strangerNum, "New client here")
@@ -56,7 +56,7 @@ func TestScreensArrangePerPerson(t *testing.T) {
 		if tok == "" {
 			tok = k.ctx(who, "")
 		}
-		return k.want(k.doTok(k.As(who), tok, http.MethodGet, path, nil), http.StatusOK).Body
+		return k.screenBody(k.doTok(k.As(who), tok, http.MethodGet, path, nil), path)
 	}
 	for _, c := range []struct{ who, matter, path, want string }{
 		{coretest.Staff, "", "/", "filters list assign|"},
@@ -69,7 +69,7 @@ func TestScreensArrangePerPerson(t *testing.T) {
 	} {
 		body := open(c.who, k.ctx(c.who, c.matter), c.path)
 		if got := drawnPanels(body); got != c.want || !strings.Contains(body, `class="page-setups"`) || !strings.Contains(body, "Showing Standard layout") {
-			t.Fatalf("%s as %s: drew %q, want %q: %s", c.path, c.who, got, c.want, body)
+			t.Fatalf("%s as %s: drew %q, want %q (setup bar %v)", c.path, c.who, got, c.want, strings.Contains(body, `class="page-setups"`))
 		}
 	}
 
@@ -80,7 +80,7 @@ func TestScreensArrangePerPerson(t *testing.T) {
 		t.Helper()
 		m := backField.FindStringSubmatch(body)
 		if m == nil {
-			t.Fatalf("no back field: %s", body)
+			t.Fatalf("no back field on the screen (panels %q)", drawnPanels(body))
 		}
 		form.Set("context", tok)
 		form.Set("page", "thread")
@@ -88,12 +88,12 @@ func TestScreensArrangePerPerson(t *testing.T) {
 		form.Set("back", html.UnescapeString(m[1]))
 		r := k.doTok(k.As(coretest.Staff), tok, http.MethodPost, "/layout/panel", form)
 		if r.Code != http.StatusSeeOther || !strings.HasPrefix(r.Loc, "/m/"+texting.ID+thread+"?") {
-			t.Fatalf("layout form: %d %s %s", r.Code, r.Loc, r.Body)
+			t.Fatalf("layout form: %d, back to %s", r.Code, sansQuery(r.Loc))
 		}
 	}
 	body := open(coretest.Staff, tok, thread+"?edit=1")
 	if !strings.Contains(body, `aria-label="Hide: Consent"`) || !strings.Contains(body, `id="hidden-panels"`) {
-		t.Fatalf("customize buttons missing: %s", body)
+		t.Fatalf("customize buttons missing: hide button %v, hidden list %v", strings.Contains(body, `aria-label="Hide: Consent"`), strings.Contains(body, `id="hidden-panels"`))
 	}
 	post(body, url.Values{"panel": {"consent"}, "op": {"hide"}})
 	post(body, url.Values{"panel": {"send"}, "op": {"up"}, "past": {"texts"}})
@@ -125,7 +125,7 @@ func TestScreensArrangePerPerson(t *testing.T) {
 	k.future.failNext(http.MethodGet, "/api/v1/modules/"+texting.ID+"/layout-pages/thread", 0, 1, http.StatusServiceUnavailable)
 	body = open(coretest.Staff, tok, thread+"?edit=1")
 	if got := drawnPanels(body); got != "details texts consent send assign-matter assign|" || strings.Contains(body, "page-setups") || strings.Contains(body, "panel-ops") {
-		t.Fatalf("fallback: %q %s", got, body)
+		t.Fatalf("fallback: %q, setup bar %v, panel buttons %v", got, strings.Contains(body, "page-setups"), strings.Contains(body, "panel-ops"))
 	}
 	if !strings.Contains(body, "/api/conversations/"+onMatter+"/send") {
 		t.Fatal("fallback screen lost its send form")
@@ -154,11 +154,11 @@ func TestLayoutAgentEndpointsAndHiddenTexts(t *testing.T) {
 			Hidden bool   `json:"hidden"`
 		} `json:"panels"`
 	}
-	k.decode(k.want(k.do(coretest.Staff, http.MethodGet, "/api/layouts/thread", nil), http.StatusOK), &a)
+	k.decode(k.quiet(k.do(coretest.Staff, http.MethodGet, "/api/layouts/thread", nil), http.StatusOK), &a)
 	if a.Page != modulekit.LayoutPageID(texting.ID, "thread") || len(a.Panels) == 0 {
 		t.Fatalf("arrangement: %+v", a)
 	}
-	k.decode(k.want(k.do(coretest.Staff, http.MethodPost, "/api/layouts/thread/panels/texts/hide", map[string]any{}), http.StatusOK), &a)
+	k.decode(k.quiet(k.do(coretest.Staff, http.MethodPost, "/api/layouts/thread/panels/texts/hide", map[string]any{}), http.StatusOK), &a)
 	hidden := false
 	for _, p := range a.Panels {
 		if p.ID == "texts" {
@@ -168,9 +168,9 @@ func TestLayoutAgentEndpointsAndHiddenTexts(t *testing.T) {
 	if !hidden {
 		t.Fatalf("texts panel not hidden: %+v", a)
 	}
-	k.want(k.do(coretest.Staff, http.MethodGet, "/api/layouts/nowhere", nil), http.StatusNotFound)
+	k.quiet(k.do(coretest.Staff, http.MethodGet, "/api/layouts/nowhere", nil), http.StatusNotFound)
 
-	body := k.want(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), http.StatusOK).Body
+	body := k.screenBody(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), "/conversations/"+conv)
 	if strings.Contains(drawnPanels(body), "texts") {
 		t.Fatalf("hidden texts panel drawn: %s", drawnPanels(body))
 	}
@@ -188,9 +188,66 @@ func TestLayoutAgentEndpointsAndHiddenTexts(t *testing.T) {
 		t.Fatal("a header-only open with the texts hidden marked it read")
 	}
 
-	k.want(k.do(coretest.Staff, http.MethodPost, "/api/layouts/thread/panels/texts/show", map[string]any{}), http.StatusOK)
-	k.want(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), http.StatusOK)
+	k.quiet(k.do(coretest.Staff, http.MethodPost, "/api/layouts/thread/panels/texts/show", map[string]any{}), http.StatusOK)
+	k.screenBody(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), "/conversations/"+conv)
 	if n := unread(); n != 0 {
 		t.Fatalf("opening the conversation with its texts shown left %d unread", n)
 	}
+}
+
+// A conversation filed on a walled matter while the screen waits for its arrangement is
+// refused to someone outside the wall: the arrangement is read before the access check,
+// so no texts show and the unread count stays.
+func TestThreadAccessCheckedAfterLayoutWait(t *testing.T) {
+	k, w := setup(t)
+	k.received(providerA, "a-in-l3", strangerNum, "Is anyone there?")
+	conv := k.convFor(strangerNum)
+	unread := func() int {
+		return k.count(`SELECT unread_count FROM conversations WHERE id=$1`, conv)
+	}
+	before := unread()
+	if before == 0 {
+		t.Fatal("the new text isn't unread")
+	}
+	k.screenBody(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), "/conversations/"+conv)
+	k.received(providerA, "a-in-l3b", strangerNum, "Private details")
+	before = unread()
+	k.future.beforeNext(http.MethodGet, "/api/v1/modules/"+texting.ID+"/layout-pages/thread", func() {
+		if _, err := k.mdb().Exec(`UPDATE conversations SET matter_id=$1 WHERE id=$2`, w.Matter, conv); err != nil {
+			t.Errorf("file the conversation: %v", err)
+		}
+		k.Wall(w.Matter, k.Attorney)
+	})
+	r := k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil)
+	if r.Code != http.StatusNotFound || strings.Contains(r.Body, "Private details") {
+		t.Fatalf("staff outside the wall opened the conversation filed during the wait: %d", r.Code)
+	}
+	if n := unread(); n != before {
+		t.Fatalf("unread went from %d to %d", before, n)
+	}
+}
+
+// screenBody is a screen's answer, checked for 200 without printing the page (it holds context
+// tokens and CSRF values).
+func (k *kit) screenBody(r coretest.Resp, path string) string {
+	k.t.Helper()
+	if r.Code != http.StatusOK {
+		k.t.Fatalf("GET %s: status %d", sansQuery(path), r.Code)
+	}
+	return r.Body
+}
+
+// quiet is want without the answer's body in the failure message.
+func (k *kit) quiet(r coretest.Resp, code int) coretest.Resp {
+	k.t.Helper()
+	if r.Code != code {
+		k.t.Fatalf("status %d, want %d", r.Code, code)
+	}
+	return r
+}
+
+// sansQuery is a path with its query (and the context token in it) left out.
+func sansQuery(p string) string {
+	path, _, _ := strings.Cut(p, "?")
+	return path
 }

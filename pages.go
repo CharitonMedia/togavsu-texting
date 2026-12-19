@@ -61,6 +61,10 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request, v viewer) {
 
 func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	ctx := r.Context()
+	// The arrangement is read before the access check: its wait (up to layoutWait) must
+	// not fall between the check and the reads it approves, or a conversation filed on a
+	// walled matter during the wait would still show its texts and lose its unread count.
+	sc := s.arrangement(r, v, pageThread)
 	c, cv, err := s.visibleConv(ctx, v, r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
@@ -88,7 +92,7 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	if c.MatterID != "" {
 		skip = append(skip, "link", "new-contact", "spam")
 	}
-	d.L = s.screen(r, v, pageThread, skip...)
+	d.L = sc.without(skip...)
 	// Opening the conversation marks it read only when the person sees its texts; with
 	// the Texts panel hidden, new texts stay unread in the inbox and the widget.
 	if d.L.Shows("texts") {

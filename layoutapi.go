@@ -68,7 +68,14 @@ func (s *Server) apiLayout(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	var raw bytes.Buffer
 	lc := s.layoutClient()
-	lc.HTTP = &http.Client{Transport: keepBody{base: s.c.HTTP, into: &raw, key: r.Header.Get("Idempotency-Key")}}
+	// A copy of the configured client keeps its timeout, redirect policy and cookie jar;
+	// only its transport is wrapped.
+	hc := http.Client{}
+	if s.c.HTTP != nil {
+		hc = *s.c.HTTP
+	}
+	hc.Transport = keepBody{base: s.c.HTTP, into: &raw, key: r.Header.Get("Idempotency-Key")}
+	lc.HTTP = &hc
 	ctx, tok, setup := r.Context(), v.Token, modulekit.ID(r.PathValue("setup_id"))
 	var err error
 	switch r.Pattern {
