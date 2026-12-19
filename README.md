@@ -114,10 +114,8 @@ reads the plan (GET /api/v1/payment-plans/{id}), takes payer_contact_id, checks 
 is a party on the matter and texts the payer's mobile number under the payer's consent. A
 "ready to review" notice goes only while the plan is offered, and a failed-payment notice
 only while it is active or past due; otherwise the notice is recorded cancelled. A payer
-with no mobile number or no consent is recorded skipped with the reason. The pinned core
-answers that plan read only for a viewer, so on it every plan notice is recorded skipped
-("Togavsu doesn't let Texting read the payment plan's payer") until the core opens the
-read to a module's service principal (package/pending.yaml). A reminder or notice whose
+with no mobile number or no consent is recorded skipped with the reason, and so is a
+notice whose plan read the core refuses. A reminder or notice whose
 portal link the core refuses with 409 (the firm's web address isn't set, or the client
 portal is off) or 422 is recorded skipped with the core's reason, not retried. Invoice reminders are held in package/pending.yaml: the core sends
 invoices.due_soon but neither it nor GET /api/v1/invoices/{id} carries the due date.

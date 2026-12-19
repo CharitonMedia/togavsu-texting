@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -282,6 +283,13 @@ func TestModTxt10PlanNoticeForUnreadableMatter(t *testing.T) {
 	}
 
 	const plan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b04"
+	k.future.servePlanReads(func(id string) (int, string) {
+		if id != plan {
+			return http.StatusNotFound, `{"code":"not_found","message":"payment plan not found"}`
+		}
+		raw, _ := json.Marshal(map[string]any{"id": plan, "matter_id": w.Matter, "payer_contact_id": w.Avery, "status": "offered"})
+		return http.StatusOK, string(raw)
+	})
 	k.future.failNext(http.MethodGet, "/api/v1/portal/links", 0, 1, http.StatusNotFound)
 	k.coreEvent("payments.plan_offered", "payment_plan", plan, w.Matter)
 	k.tick()

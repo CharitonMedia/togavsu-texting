@@ -179,7 +179,5 @@ Texting stores carrier_record values as the provider passed them on and puts the
 
 ## Not working yet
 
-- **Plan notices need a service read of the plan.** The pinned core answers GET /api/v1/payment-plans/{id} (getPaymentPlan) only for a viewer (delegated_viewer), so Texting's own token can't learn the payer, and the plan events carry only plan_id and matter_id. Until the core marks getPaymentPlan delegated_viewer_or_service_principal (or puts payer_contact_id and status in the events), every plan notice is recorded skipped with that reason and nothing goes to anyone in the payer's place.
-
 - **Invoice reminders need the due date.** Reminders are set from the invoice's due date. The pinned core sends invoices.due_soon and gives the CORE-42 invoice link, but neither GET /api/v1/invoices/{id} nor the invoices.due_soon event carries the due date, so no invoice reminder is scheduled until one of them does.
 - **Core idempotency on uploads.** The core's file upload routes don't honour Idempotency-Key yet. Texting sends one on every try and also checks for an earlier copy by origin and sha256 before a retry, so a lost answer doesn't make a second file.

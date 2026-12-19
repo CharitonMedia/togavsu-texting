@@ -52,9 +52,8 @@ type futureCore struct {
 	noSignature bool
 	linkReads   []linkRead
 	// planRead, when set, answers GET /api/v1/payment-plans/{id} on Texting's own token
-	// (no viewer context), which the pinned core refuses as a delegated_viewer operation.
-	// It stands for the owed service read of a plan (package/pending.yaml) and returns the
-	// status and body the real core gives a staff reader.
+	// (no viewer context) in place of the core's service read, for a plan the core doesn't
+	// hold or a read the core refuses.
 	planRead func(id string) (int, string)
 }
 
@@ -214,8 +213,8 @@ func (f *futureCore) beforeNext(method, path string, fn func()) {
 	f.mu.Unlock()
 }
 
-// servePlanReads turns on the owed service read of a payment plan; read gives the core's
-// answer for a plan id.
+// servePlanReads answers the service read of a payment plan in the core's place; read
+// gives the answer for a plan id.
 func (f *futureCore) servePlanReads(read func(id string) (int, string)) {
 	f.mu.Lock()
 	f.planRead = read
