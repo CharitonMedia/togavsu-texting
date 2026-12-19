@@ -131,3 +131,56 @@ func TestScreensArrangePerPerson(t *testing.T) {
 		t.Fatal("fallback screen lost its send form")
 	}
 }
+
+// Agents arrange Texting screens through /m/texting/api/layouts/, as the person the
+// context token names, against the real core (the manifest's layouts:read and
+// layouts:write). Opening a conversation with its Texts panel hidden leaves its texts
+// unread; showing the panel again marks them read when the person opens it.
+func TestLayoutAgentEndpointsAndHiddenTexts(t *testing.T) {
+	k, _ := setup(t)
+	k.received(providerA, "a-in-l2", strangerNum, "Are you there?")
+	conv := k.convFor(strangerNum)
+	unread := func() int {
+		return k.count(`SELECT unread_count FROM conversations WHERE id=$1`, conv)
+	}
+	if unread() == 0 {
+		t.Fatal("the new text isn't unread")
+	}
+
+	var a struct {
+		Page   string `json:"page"`
+		Panels []struct {
+			ID     string `json:"id"`
+			Hidden bool   `json:"hidden"`
+		} `json:"panels"`
+	}
+	k.decode(k.want(k.do(coretest.Staff, http.MethodGet, "/api/layouts/thread", nil), http.StatusOK), &a)
+	if a.Page != modulekit.LayoutPageID(texting.ID, "thread") || len(a.Panels) == 0 {
+		t.Fatalf("arrangement: %+v", a)
+	}
+	k.decode(k.want(k.do(coretest.Staff, http.MethodPost, "/api/layouts/thread/panels/texts/hide", map[string]any{}), http.StatusOK), &a)
+	hidden := false
+	for _, p := range a.Panels {
+		if p.ID == "texts" {
+			hidden = p.Hidden
+		}
+	}
+	if !hidden {
+		t.Fatalf("texts panel not hidden: %+v", a)
+	}
+	k.want(k.do(coretest.Staff, http.MethodGet, "/api/layouts/nowhere", nil), http.StatusNotFound)
+
+	body := k.want(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), http.StatusOK).Body
+	if strings.Contains(drawnPanels(body), "texts") {
+		t.Fatalf("hidden texts panel drawn: %s", drawnPanels(body))
+	}
+	if unread() == 0 {
+		t.Fatal("opening the conversation with its texts hidden marked it read")
+	}
+
+	k.want(k.do(coretest.Staff, http.MethodPost, "/api/layouts/thread/panels/texts/show", map[string]any{}), http.StatusOK)
+	k.want(k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil), http.StatusOK)
+	if n := unread(); n != 0 {
+		t.Fatalf("opening the conversation with its texts shown left %d unread", n)
+	}
+}

@@ -13,8 +13,13 @@ import (
 // saved setups, and the screen draws its panels in that order with the setup bar and
 // Customize buttons (pages/layout.html "grid"). Anyone who can open a screen can arrange
 // it. A layout never changes what a person may see: every panel still reads the core as
-// the viewer. Agents read and write the same arrangements through the core's
-// /api/v1/me/layout?page=m.texting.<page>.
+// the viewer. Agents read and write the same arrangements through Texting's
+// /m/texting/api/layouts/{page} endpoints (layoutapi.go) or the core's
+// /api/v1/me/layout?page=m.texting.<page>. The manifest declares layouts:read and
+// layouts:write; the core needs both to answer the arrangement.
+//
+// A panel the person hid has no side effect they can't see: the conversation screen marks
+// the conversation read only when its Texts panel is shown.
 //
 // When the core can't answer (an older core, a lost connection), the screen draws its
 // panels in the manifest's order with no setup bar.
@@ -59,7 +64,11 @@ func (s *Server) screen(r *http.Request, v viewer, page string, skip ...string) 
 	if !live {
 		lv = modulekit.LayoutView{Page: page, Arrangement: declaredArrangement(page)}
 	}
-	lv.CSRF = v.SessionCSRF
+	if lv.CSRF == "" {
+		// The kit copies the frame's session CSRF header; a page drawn in answer to a
+		// form post carries the form's csrf field instead (viewer).
+		lv.CSRF = v.SessionCSRF
+	}
 	if len(skip) > zero {
 		drop := map[string]bool{}
 		for _, id := range skip {
@@ -75,6 +84,9 @@ func (s *Server) screen(r *http.Request, v viewer, page string, skip ...string) 
 	}
 	return screen{Page: page, v: lv, live: live}
 }
+
+// Shows reports whether the viewer's arrangement shows panel.
+func (sc screen) Shows(panel string) bool { return sc.v.Visible(panel) }
 
 // Bar is the setup bar, or nothing when the core couldn't answer.
 func (sc screen) Bar() template.HTML {
@@ -118,6 +130,13 @@ var (
 	declaredOnce  sync.Once
 	declaredPages map[string]modulekit.LayoutPage
 )
+
+// declaredPage reports whether the manifest declares page under layout_pages.
+func declaredPage(page string) bool {
+	declaredArrangement(page)
+	_, ok := declaredPages[page]
+	return ok
+}
 
 // declaredArrangement is page's panels as the manifest declares them: the standard
 // layout, with no saved setups.

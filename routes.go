@@ -57,6 +57,7 @@ func (s *Server) routes() []route {
 		{Method: "POST", Path: "/api/settings", Summary: "Save texting settings", Admin: true, h: s.apiSettingsSave},
 		{Method: "POST", Path: "/api/release", Summary: "Release Texting's link to a trashed file (file_id) on a conversation on no matter so the core can purge it. A matter's texts, pictures and files are kept as records: release by matter_id, or of a file a text on a matter holds, is always refused", Admin: true, h: s.apiRelease},
 	}
+	rs = append(rs, s.layoutRoutes()...)
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
 	}

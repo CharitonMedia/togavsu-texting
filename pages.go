@@ -84,11 +84,20 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		}
 		d.Matter = &m
 	}
-	if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET unread_count=0 WHERE id=$1`, c.ID); err != nil {
-		s.fail(w, r, err)
-		return
+	var skip []string
+	if c.MatterID != "" {
+		skip = append(skip, "link", "new-contact", "spam")
 	}
-	cv.Unread = zero
+	d.L = s.screen(r, v, pageThread, skip...)
+	// Opening the conversation marks it read only when the person sees its texts; with
+	// the Texts panel hidden, new texts stay unread in the inbox and the widget.
+	if d.L.Shows("texts") {
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET unread_count=0 WHERE id=$1`, c.ID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		cv.Unread = zero
+	}
 	d.Conv = &cv
 	if d.Messages, err = s.messages(ctx, v.Token, c.ID); err != nil {
 		s.fail(w, r, err)
@@ -118,11 +127,6 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
-	var skip []string
-	if c.MatterID != "" {
-		skip = append(skip, "link", "new-contact", "spam")
-	}
-	d.L = s.screen(r, v, pageThread, skip...)
 	s.render(w, "thread", d)
 }
 
