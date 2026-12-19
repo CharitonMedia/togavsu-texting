@@ -144,7 +144,9 @@ func TestModTxt04StopReplyOwedThroughProviderOutage(t *testing.T) {
 }
 
 // MOD-TXT-10: release by file_id reads the file and its matter with the admin's own
-// context first, so an admin outside a matter's wall can't release its pictures.
+// context first. An admin is never walled off from a matter (the core's owner decision of
+// Dec 11, 2026), so a walled matter's file reads, and a file a text on a matter holds is
+// still kept as a record.
 func TestModTxt10FileReleaseNeedsFileAccess(t *testing.T) {
 	k, w := setup(t)
 	k.received(providerA, "a-in-file-release", averyNumber, "Here's the lease")
@@ -154,8 +156,8 @@ func TestModTxt10FileReleaseNeedsFileAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.Wall(w.Matter, k.Attorney)
-	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"file_id": walledFile}); r.Code != http.StatusNotFound {
-		t.Fatalf("walled admin file release: %d %s", r.Code, r.Body)
+	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"file_id": walledFile}); r.Code != http.StatusConflict || !strings.Contains(r.Body, "kept_as_record") {
+		t.Fatalf("walled matter file release: %d %s", r.Code, r.Body)
 	}
 	if got := k.str(`SELECT COALESCE(file_id,'')||':'||state FROM media WHERE id='media-walled'`); got != walledFile+":filed" {
 		t.Fatalf("media after a refused release: %s", got)

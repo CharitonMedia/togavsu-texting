@@ -168,6 +168,11 @@ func (s *Server) assignPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	d := pageData{Title: "Assign to a matter", Viewer: v, Conv: &cv, Choices: &ch, Links: []link{{Href: pagePath("/conversations/"+c.ID, v.Token), Text: "Back to the conversation"}}}
+	var skip []string
+	if ch.Contact == nil {
+		skip = append(skip, "matters")
+	}
+	d.L = s.screen(r, v, pageAssign, skip...)
 	s.render(w, "assign", d)
 }
 

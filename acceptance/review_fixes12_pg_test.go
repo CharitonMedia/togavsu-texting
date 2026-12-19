@@ -181,9 +181,9 @@ func TestPlanNoticePortalLinkConflictIsFinal(t *testing.T) {
 	}
 }
 
-// On the pinned core alone, Texting's own token can't read a payment plan (getPaymentPlan
-// is delegated_viewer), so the payer isn't known: the notice is recorded skipped with the
-// reason, and nothing goes to the primary client in the payer's place.
+// When the core refuses Texting's read of a payment plan (its payments:read was
+// declined, say), the payer isn't known: the notice is recorded skipped with the reason,
+// and nothing goes to the primary client in the payer's place.
 func TestPlanNoticeWithoutPlanReadIsSkipped(t *testing.T) {
 	k, w := setup(t)
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
@@ -191,6 +191,7 @@ func TestPlanNoticeWithoutPlanReadIsSkipped(t *testing.T) {
 	k.Admin.Must(http.StatusCreated, "POST", "/api/v1/contact-emails", map[string]any{
 		"contact_id": w.Avery, "label": "home", "email": "avery.sample@example.test", "primary": true})
 	plan := k.OfferPaymentPlan(w.Matter, w.Avery, 60000, 0, 2, "month", planFirstOn())
+	k.future.failNext(http.MethodGet, "/api/v1/payment-plans/"+plan.ID, 0, 5, http.StatusForbidden)
 	k.tick()
 	k.tick()
 	if n := len(k.fakes[providerA].Sends()); n != 0 {

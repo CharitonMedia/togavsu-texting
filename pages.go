@@ -51,6 +51,11 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	var skip []string
+	if len(d.Convs) == zero {
+		skip = append(skip, "assign")
+	}
+	d.L = s.screen(r, v, pageInbox, skip...)
 	s.render(w, "inbox", d)
 }
 
@@ -113,6 +118,11 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	var skip []string
+	if c.MatterID != "" {
+		skip = append(skip, "link", "new-contact", "spam")
+	}
+	d.L = s.screen(r, v, pageThread, skip...)
 	s.render(w, "thread", d)
 }
 
@@ -170,6 +180,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	d.L = s.screen(r, v, pageMatter)
 	s.render(w, "matter", d)
 }
 
@@ -209,6 +220,7 @@ func (s *Server) contactPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	d.Convs, _ = data["data"].([]convView)
 	cons, _ := data["consent"].([]consentView)
 	d.Consents = cons
+	d.L = s.screen(r, v, pageContact)
 	s.render(w, "contact", d)
 }
 
@@ -252,5 +264,6 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	d.L = s.screen(r, v, pageAdmin)
 	s.render(w, "admin", d)
 }

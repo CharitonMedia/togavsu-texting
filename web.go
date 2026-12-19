@@ -306,6 +306,9 @@ type pageData struct {
 	Target       *messageView
 	RequestKey   string
 	UnlinkedDays string
+	// L is the screen's layout (layouts.go); Panel is the panel being drawn.
+	L     screen
+	Panel string
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
@@ -318,6 +321,11 @@ func (s *Server) renderStatus(w http.ResponseWriter, status int, name string, da
 		"prefix": func() string { return Prefix },
 		"phone":  displayPhone,
 		"when":   func(t time.Time) string { return t.Format("Jan 2 3:04 PM") },
+		"panel": func(d pageData, id string) pageData {
+			d.Panel = id
+			return d
+		},
+		"coreCSS": func() string { return modulekit.CoreStylesheet },
 	}).ParseFS(pagesFS, "pages/*.html")
 	if err != nil {
 		http.Error(w, "The page template is broken.", http.StatusInternalServerError)

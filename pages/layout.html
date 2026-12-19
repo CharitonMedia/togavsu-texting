@@ -1,5 +1,5 @@
 {{define "head"}}<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}}</title><link rel="stylesheet" href="{{prefix}}/static/style.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}}</title>{{if .L.Page}}<link rel="stylesheet" href="{{coreCSS}}">{{end}}<link rel="stylesheet" href="{{prefix}}/static/style.css"></head>
 <body><main><h1>{{.Title}}</h1>
 {{if .Matter}}<p class="matter">{{.Matter.Label}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
@@ -24,3 +24,8 @@
 {{if .Files}}<fieldset><legend>Attach files from the matter</legend>{{range .Files}}<label class="check"><input type="checkbox" name="file_ids" value="{{.ID}}"> {{.Name}}{{if not .Shared}} (not shared with the client){{end}}</label>{{end}}</fieldset>{{end}}
 <input type="hidden" name="send_key" value="{{.SendKey}}">
 {{end}}
+{{define "grid"}}{{.L.Bar}}<div class="matter-grid{{if not .L.HasSide}} one{{end}}">{{range $side := .L.Sides}}<div class="{{if $side}}matter-side{{else}}matter-main{{end}}">
+{{range $.L.Column $side}}<section class="card panel" id="panel-{{.ID}}" data-panel="{{.ID}}"><div class="panel-head"><h2>{{.Title}}</h2>{{$.L.Buttons .ID}}</div>
+{{template "panelbody" (panel $ .ID)}}</section>
+{{end}}</div>{{end}}</div>{{.L.HiddenPanels}}{{end}}
+{{define "panelbody"}}{{if eq .L.Page "inbox"}}{{template "inbox-panel" .}}{{else if eq .L.Page "thread"}}{{template "thread-panel" .}}{{else if eq .L.Page "matter"}}{{template "matter-panel" .}}{{else if eq .L.Page "contact"}}{{template "contact-panel" .}}{{else if eq .L.Page "admin"}}{{template "admin-panel" .}}{{else if eq .L.Page "assign"}}{{template "assign-panel" .}}{{end}}{{end}}

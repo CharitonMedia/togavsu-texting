@@ -94,6 +94,71 @@ notifications:
   - kind: message_in
     label: A client texted a conversation assigned to you
     default_channels: [in_app]
+layout_pages:
+  - id: inbox
+    title: Texts
+    panels:
+      - id: filters
+        title: Filters
+      - id: list
+        title: Conversations
+      - id: assign
+        title: Assign or finish
+  - id: thread
+    title: Conversation
+    panels:
+      - id: details
+        title: Conversation
+      - id: texts
+        title: Texts
+      - id: consent
+        title: Consent
+      - id: send
+        title: Send a text
+      - id: assign-matter
+        title: Matter
+      - id: link
+        title: Link to a matter
+      - id: new-contact
+        title: New contact from this number
+      - id: spam
+        title: Spam
+      - id: assign
+        title: Assign
+  - id: matter
+    title: Matter texts
+    panels:
+      - id: list
+        title: Conversations
+      - id: send
+        title: Text someone on this matter
+  - id: contact
+    title: Contact texts
+    panels:
+      - id: consent
+        title: Consent
+      - id: conversations
+        title: Conversations
+  - id: admin
+    title: Texting admin
+    panels:
+      - id: settings
+        title: Settings
+      - id: numbers
+        title: Numbers
+      - id: snippets
+        title: Snippets
+      - id: usage
+        title: Monthly count and cost
+  - id: assign
+    title: Assign to a matter
+    panels:
+      - id: contact
+        title: Pick the contact
+      - id: matters
+        title: Their matters
+      - id: find
+        title: Find a matter
 help:
   heading: Texting
   pages:
@@ -115,6 +180,7 @@ help:
         - Texts on a matter can't be deleted, even when the matter is closed, archived or deleted, or the sender unsends the text.
         - A conversation on no matter has an **Assign to matter** button. Pick the contact and one of their matters, or search for a matter. Its texts and pictures are then filed on that matter.
         - Texts on no matter can be deleted as spam, one text or the whole conversation. Texts still on no matter 30 days after they arrived are deleted automatically; the setting **Days before texts on no matter are deleted as spam** changes the 30.
+        - Each Texting screen can be arranged with **Customize**: move panels up or down, move them to the side column, hide them, or save the setup under a name.
     - id: settings
       title: Texting settings
       keywords: [settings, quiet hours, reminders, consent]
