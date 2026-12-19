@@ -40,6 +40,9 @@ type coreCall struct {
 	Method, Path, Body, Auth, Context, Idem string
 }
 
+// String is a call without its credentials, for test failures.
+func (c coreCall) String() string { return c.Method + " " + c.Path + " " + c.Body }
+
 // layoutCore is a fake core: it verifies every context token as a staff member (role),
 // or answers the check with verifyStatus, and answers layout calls with status and
 // answer. verified counts the context checks.
@@ -143,11 +146,14 @@ func TestLayoutAgentEndpoints(t *testing.T) {
 		}
 		calls := core.take()
 		if len(calls) != 1 {
-			t.Fatalf("%s %s: core calls %+v", c.method, c.path, calls)
+			t.Fatalf("%s %s: %d core calls %v", c.method, c.path, len(calls), calls)
 		}
 		got := calls[0]
-		if got.Method != c.coreMethod || got.Path != c.corePath || got.Auth != "Bearer "+modTok || got.Context != ctxTok {
-			t.Fatalf("%s %s: core got %+v", c.method, c.path, got)
+		if got.Method != c.coreMethod || got.Path != c.corePath {
+			t.Fatalf("%s %s: core got %v", c.method, c.path, got)
+		}
+		if got.Auth != "Bearer "+modTok || got.Context != ctxTok {
+			t.Fatalf("%s %s: the core didn't get the module token and the viewer's context", c.method, c.path)
 		}
 		if c.in != "" || got.Body != "" {
 			var want, have any
@@ -207,7 +213,7 @@ func TestLayoutAgentEndpoints(t *testing.T) {
 		t.Fatalf("unknown op: %d %s", rec.Code, rec.Body)
 	}
 	if calls := core.take(); len(calls) != 0 {
-		t.Fatalf("refused requests reached the core: %+v", calls)
+		t.Fatalf("refused requests reached the core: %v", calls)
 	}
 
 	// The openapi document lists every layout endpoint.
