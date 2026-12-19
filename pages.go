@@ -51,11 +51,20 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	var skip []string
+	if len(d.Convs) == zero {
+		skip = append(skip, "assign")
+	}
+	d.L = s.screen(r, v, pageInbox, skip...)
 	s.render(w, "inbox", d)
 }
 
 func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	ctx := r.Context()
+	// The arrangement is read before the access check: its wait (up to layoutWait) must
+	// not fall between the check and the reads it approves, or a conversation filed on a
+	// walled matter during the wait would still show its texts and lose its unread count.
+	sc := s.arrangement(r, v, pageThread)
 	c, cv, err := s.visibleConv(ctx, v, r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
@@ -79,11 +88,20 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		}
 		d.Matter = &m
 	}
-	if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET unread_count=0 WHERE id=$1`, c.ID); err != nil {
-		s.fail(w, r, err)
-		return
+	var skip []string
+	if c.MatterID != "" {
+		skip = append(skip, "link", "new-contact", "spam")
 	}
-	cv.Unread = zero
+	d.L = sc.without(skip...)
+	// Opening the conversation marks it read only when the person sees its texts; with
+	// the Texts panel hidden, new texts stay unread in the inbox and the widget.
+	if d.L.Shows("texts") {
+		if _, err := s.c.DB.ExecContext(ctx, `UPDATE conversations SET unread_count=0 WHERE id=$1`, c.ID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		cv.Unread = zero
+	}
 	d.Conv = &cv
 	if d.Messages, err = s.messages(ctx, v.Token, c.ID); err != nil {
 		s.fail(w, r, err)
@@ -170,6 +188,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	d.L = s.screen(r, v, pageMatter)
 	s.render(w, "matter", d)
 }
 
@@ -209,6 +228,7 @@ func (s *Server) contactPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	d.Convs, _ = data["data"].([]convView)
 	cons, _ := data["consent"].([]consentView)
 	d.Consents = cons
+	d.L = s.screen(r, v, pageContact)
 	s.render(w, "contact", d)
 }
 
@@ -252,5 +272,6 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.fail(w, r, err)
 		return
 	}
+	d.L = s.screen(r, v, pageAdmin)
 	s.render(w, "admin", d)
 }

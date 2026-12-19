@@ -579,9 +579,9 @@ func (s *Server) planPayer(ctx context.Context, r reminderRow) (string, string, 
 		if isNotFound(err) {
 			return schedCancelled, "Texting can't find the payment plan, so no text was sent.", "", nil
 		}
-		// The pinned core answers getPaymentPlan only for a viewer (delegated_viewer), so
-		// Texting's own service read is refused (scope_denied) and the payer can't be
-		// known. No notice goes to anyone else in the payer's place (package/pending.yaml).
+		// The core refuses Texting's own read of the plan (payments:read declined, or a
+		// core without the module plan read), so the payer can't be known. No notice
+		// goes to anyone else in the payer's place.
 		if isRefused(err) {
 			return schedSkipped, "Togavsu doesn't let Texting read the payment plan's payer, so no text was sent.", "", nil
 		}

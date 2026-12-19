@@ -12,6 +12,11 @@ type route struct {
 	Path    string
 	Summary string
 	Admin   bool
+	// OpID and Body, when set, make the route a module tool for agents: openapi.json
+	// lists its operationId, the context token header as its security, its JSON body
+	// and an Idempotency-Key header (layoutapi.go).
+	OpID    string
+	Body    map[string]any
 	h       func(http.ResponseWriter, *http.Request, viewer)
 	handler http.HandlerFunc
 }
@@ -57,8 +62,12 @@ func (s *Server) routes() []route {
 		{Method: "POST", Path: "/api/settings", Summary: "Save texting settings", Admin: true, h: s.apiSettingsSave},
 		{Method: "POST", Path: "/api/release", Summary: "Release Texting's link to a trashed file (file_id) on a conversation on no matter so the core can purge it. A matter's texts, pictures and files are kept as records: release by matter_id, or of a file a text on a matter holds, is always refused", Admin: true, h: s.apiRelease},
 	}
+	rs = append(rs, s.layoutRoutes()...)
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
+		if rs[i].OpID != "" {
+			rs[i].handler = s.needsCore(rs[i].handler)
+		}
 	}
 	rs = append(rs,
 		route{Method: "GET", Path: "/api/openapi.json", Summary: "This document", handler: s.openapi},
@@ -80,8 +89,16 @@ func (s *Server) openapi(w http.ResponseWriter, r *http.Request) {
 		}
 		op := map[string]any{
 			"summary":    rt.Summary,
-			"parameters": []any{map[string]any{"name": "context", "in": "query", "required": true, "schema": map[string]string{"type": "string"}, "description": "Context token from POST /api/v1/modules/texting/context-tokens"}},
+			"parameters": []any{map[string]any{"name": "context", "in": "query", "required": rt.OpID == "", "schema": map[string]string{"type": "string"}, "description": "Context token from POST /api/v1/modules/texting/context-tokens"}},
 			"responses":  map[string]any{"200": map[string]any{"description": "OK"}, "404": map[string]any{"description": "Not found or not visible to the viewer"}},
+		}
+		if rt.OpID != "" {
+			op["operationId"] = rt.OpID
+			op["security"] = []any{map[string]any{"contextToken": []any{}}}
+			if rt.Method != http.MethodGet {
+				op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "Idempotency-Key", "in": "header", "required": false, "schema": map[string]string{"type": "string"},
+					"description": "Passed on to Togavsu, so a retried change is made once"})
+			}
 		}
 		for _, seg := range strings.Split(rt.Path, "/") {
 			if strings.HasPrefix(seg, "{") {
@@ -89,7 +106,9 @@ func (s *Server) openapi(w http.ResponseWriter, r *http.Request) {
 				op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": name, "in": "path", "required": true, "schema": map[string]string{"type": "string"}})
 			}
 		}
-		if rt.Method == http.MethodPost {
+		if rt.Body != nil {
+			op["requestBody"] = map[string]any{"required": false, "content": map[string]any{"application/json": map[string]any{"schema": rt.Body}}}
+		} else if rt.Method == http.MethodPost && rt.OpID == "" {
 			op["requestBody"] = map[string]any{"content": map[string]any{
 				"application/json":                  map[string]any{"schema": map[string]string{"type": "object"}},
 				"application/x-www-form-urlencoded": map[string]any{"schema": map[string]string{"type": "object"}},
@@ -105,7 +124,21 @@ func (s *Server) openapi(w http.ResponseWriter, r *http.Request) {
 		"info":    map[string]any{"title": "Texting", "version": Version},
 		"servers": []any{map[string]string{"url": Prefix}},
 		"paths":   paths,
+		"components": map[string]any{"securitySchemes": map[string]any{"contextToken": map[string]any{
+			"type": "apiKey", "in": "header", "name": ContextHeader, "description": "Context token from POST /api/v1/modules/texting/context-tokens"}}},
 	})
+}
+
+// needsCore answers that Togavsu isn't available, without calling it, when Texting has
+// no core address or token: the layout endpoints can do nothing without both.
+func (s *Server) needsCore(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.c.Core == "" || s.c.Token == "" {
+			s.fail(w, r, coreUnavailable())
+			return
+		}
+		h(w, r)
+	}
 }
 
 // newKey is a server-made idempotency key for a compose form.

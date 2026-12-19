@@ -62,6 +62,10 @@ func formRequest(r *http.Request) bool {
 
 var errNoViewer = errors.New("sign in through Togavsu")
 
+// errCoreDown is a context check the core couldn't answer (unreachable, or a 5xx). It is
+// not a refusal of the token, so the caller is told to try again, not to sign in.
+var errCoreDown = errors.New("togavsu didn't answer the context check")
+
 func (s *Server) viewer(r *http.Request) (viewer, error) {
 	tok := contextToken(r)
 	if tok == "" {
@@ -83,6 +87,10 @@ func (s *Server) verifyContext(ctx context.Context, tok, csrf string) (viewer, e
 		MatterID *string  `json:"matter_id"`
 	}
 	if err := s.call(ctx, http.MethodPost, "/api/v1/modules/"+ID+"/context-tokens/verify", tok, nil, &out); err != nil {
+		var ae *apiError
+		if !errors.As(err, &ae) || ae.Status >= http.StatusInternalServerError {
+			return viewer{}, errCoreDown
+		}
 		return viewer{}, errNoViewer
 	}
 	v := viewer{UserID: out.UserID, Roles: out.Roles, Token: tok, SessionCSRF: csrf}
@@ -108,6 +116,10 @@ func notFound() error {
 	return &inputError{Status: http.StatusNotFound, Code: "not_found", Msg: "That isn't here, or you don't have access to it."}
 }
 
+func coreUnavailable() error {
+	return &inputError{Status: http.StatusServiceUnavailable, Code: "core_unavailable", Msg: "Togavsu didn't answer. Try again in a minute."}
+}
+
 func unprocessable(msg string) error {
 	return &inputError{Status: http.StatusUnprocessableEntity, Code: "validation_failed", Msg: msg}
 }
@@ -130,6 +142,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func (s *Server) guard(adminOnly bool, h func(http.ResponseWriter, *http.Request, viewer)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.viewer(r)
+		if errors.Is(err, errCoreDown) {
+			s.fail(w, r, coreUnavailable())
+			return
+		}
 		if err != nil {
 			s.fail(w, r, &inputError{Status: http.StatusUnauthorized, Code: "unauthorized", Msg: "Open Texting from Togavsu so it knows who you are."})
 			return
@@ -306,6 +322,9 @@ type pageData struct {
 	Target       *messageView
 	RequestKey   string
 	UnlinkedDays string
+	// L is the screen's layout (layouts.go); Panel is the panel being drawn.
+	L     screen
+	Panel string
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
@@ -318,6 +337,11 @@ func (s *Server) renderStatus(w http.ResponseWriter, status int, name string, da
 		"prefix": func() string { return Prefix },
 		"phone":  displayPhone,
 		"when":   func(t time.Time) string { return t.Format("Jan 2 3:04 PM") },
+		"panel": func(d pageData, id string) pageData {
+			d.Panel = id
+			return d
+		},
+		"coreCSS": func() string { return modulekit.CoreStylesheet },
 	}).ParseFS(pagesFS, "pages/*.html")
 	if err != nil {
 		http.Error(w, "The page template is broken.", http.StatusInternalServerError)
