@@ -53,7 +53,7 @@ jobs:
       - name: Go tests
         run: |
           set -o pipefail
-          go test -json -race -timeout 0 ./... | python3 scripts/ci/redact-test-output.py | python3 - <<'PY'
+          cat <<'PY' > "$RUNNER_TEMP/go-test-summary.py"
           import json, sys
           top = {"pass": 0, "fail": 0, "skip": 0}
           all_t = {"pass": 0, "fail": 0, "skip": 0}
@@ -112,6 +112,7 @@ jobs:
           print(f"Go test summary (top-level): executed={t_exec} passed={tp} failed={tf} skipped={ts}")
           print(f"Go test summary (all incl. subtests): executed={a_exec} passed={ap} failed={af} skipped={as_}")
           PY
+          go test -json -race -timeout 0 ./... | python3 scripts/ci/redact-test-output.py | python3 "$RUNNER_TEMP/go-test-summary.py"
       - name: Extra checks
         if: hashFiles('scripts/ci/extra.sh') != ''
         run: bash scripts/ci/extra.sh
