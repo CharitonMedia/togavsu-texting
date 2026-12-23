@@ -1,0 +1,124 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: pg
+        ports:
+          - 5432:5432
+    env:
+      # A superuser URL: coretest creates and drops its own databases and roles.
+      TOGAVSU_TEST_DATABASE_URL: postgres://postgres:pg@127.0.0.1:5432/postgres?sslmode=disable
+      GOPRIVATE: github.com/CharitonMedia
+    steps:
+      - uses: actions/checkout@v4
+      # The core commits a module install with two-phase commit, so Postgres needs
+      # max_prepared_transactions above 0. A service container takes no command line,
+      # so the setting is written and the container restarted once.
+      - name: Prepared transactions on in Postgres
+        env:
+          PG_ID: ${{ job.services.postgres.id }}
+        run: |
+          until docker exec "$PG_ID" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+          docker exec "$PG_ID" psql -v ON_ERROR_STOP=1 -U postgres -c "ALTER SYSTEM SET max_connections = 100" -c "ALTER SYSTEM SET max_prepared_transactions = 100"
+          docker restart "$PG_ID" >/dev/null
+          until docker exec "$PG_ID" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+          test "$(docker exec "$PG_ID" psql -U postgres -Atc 'SHOW max_prepared_transactions')" = 100
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - name: Wait for Postgres
+        run: until pg_isready -h 127.0.0.1 -p 5432 -U postgres; do sleep 1; done
+      - name: Shared test roles
+        # Roles are cluster-wide. The core test kit creates these two on first use, and
+        # test packages run in parallel, so on a fresh server two packages can race to
+        # create the same role. Creating them once here removes the race.
+        env:
+          PG_ID: ${{ job.services.postgres.id }}
+        run: |
+          for r in togavsu_audit_writer togavsu_ai_log_writer; do
+            docker exec "$PG_ID" psql -U postgres -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$r') THEN CREATE ROLE $r NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE; END IF; END \$\$"
+          done
+      - name: Go tests
+        run: |
+          set -o pipefail
+          go test -json -race -timeout 0 ./... | python3 scripts/ci/redact-test-output.py | python3 - <<'PY'
+          import json, sys
+          top = {"pass": 0, "fail": 0, "skip": 0}
+          all_t = {"pass": 0, "fail": 0, "skip": 0}
+          pkg_counts = {}
+          out = {}
+          for line in sys.stdin:
+              try:
+                  ev = json.loads(line)
+              except ValueError:
+                  sys.stdout.write(line)
+                  continue
+              act = ev.get("Action", "")
+              pkg = ev.get("Package", "")
+              test = ev.get("Test", "")
+              key = (pkg, test)
+              if act in ("build-output", "build-fail"):
+                  txt = ev.get("Output", "")
+                  if txt:
+                      sys.stdout.write(txt)
+                  if act == "build-fail":
+                      imp = ev.get("ImportPath", pkg)
+                      print(f"BUILD-FAIL {imp}")
+              elif act == "output":
+                  txt = ev.get("Output", "")
+                  if test:
+                      out.setdefault(key, []).append(txt)
+                  elif txt.startswith(("FAIL", "panic:", "WARNING: DATA RACE", "fatal error:")):
+                      sys.stdout.write(txt)
+              elif test:
+                  if act in ("pass", "fail", "skip"):
+                      all_t[act] += 1
+                      if "/" not in test:
+                          top[act] += 1
+                          pkg_counts.setdefault(pkg, {"pass": 0, "fail": 0, "skip": 0})[act] += 1
+                      if act == "pass":
+                          out.pop(key, None)
+                      elif act == "fail":
+                          print(f"FAIL {pkg} {test}")
+                          sys.stdout.writelines(out.pop(key, []))
+                      elif act == "skip":
+                          print(f"SKIP {pkg} {test}")
+                          sys.stdout.writelines(out.pop(key, []))
+              elif act in ("pass", "fail", "skip"):
+                  c = pkg_counts.get(pkg, {"pass": 0, "fail": 0, "skip": 0})
+                  elapsed = ev.get("Elapsed", 0.0)
+                  p_pass, p_fail, p_skip = c["pass"], c["fail"], c["skip"]
+                  print(f"{act.upper():4s} {pkg} ({elapsed:.2f}s) [top-level: pass={p_pass} fail={p_fail} skip={p_skip}]")
+                  if act == "fail":
+                      for k in list(out):
+                          if k[0] == pkg:
+                              sys.stdout.writelines(out.pop(k))
+          t_exec = top["pass"] + top["fail"] + top["skip"]
+          a_exec = all_t["pass"] + all_t["fail"] + all_t["skip"]
+          tp, tf, ts = top["pass"], top["fail"], top["skip"]
+          ap, af, as_ = all_t["pass"], all_t["fail"], all_t["skip"]
+          print(f"Go test summary (top-level): executed={t_exec} passed={tp} failed={tf} skipped={ts}")
+          print(f"Go test summary (all incl. subtests): executed={a_exec} passed={ap} failed={af} skipped={as_}")
+          PY
+      - name: Extra checks
+        if: hashFiles('scripts/ci/extra.sh') != ''
+        run: bash scripts/ci/extra.sh
+      # The kit's own check of the package as the pinned core installs it and the
+      # marketplace checks it: the parts package/pending.yaml lists are held back while
+      # the core refuses them, and (-strict) an entry that holds nothing back fails.
+      - name: Package check
+        run: go run github.com/CharitonMedia/togavsu/cmd/togavsu-module check -installable -strict package
+      - name: Docker build
+        run: docker build -t togavsu-texting .
