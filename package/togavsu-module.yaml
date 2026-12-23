@@ -51,6 +51,10 @@ permissions:
     reason: Call linked sms.provider.v1 providers to list numbers, send texts, fetch pictures and confirm each picture is saved.
   - scope: contracts:provide
     reason: Offer sms.send.v1 so other modules can text a client a link.
+  - scope: layouts:read
+    reason: Show each person's arrangement of the Texting screens.
+  - scope: layouts:write
+    reason: Save each person's changes to how the Texting screens are arranged.
 widgets:
   - id: unread
     title: Unread texts
@@ -94,6 +98,71 @@ notifications:
   - kind: message_in
     label: A client texted a conversation assigned to you
     default_channels: [in_app]
+layout_pages:
+  - id: inbox
+    title: Texts
+    panels:
+      - id: filters
+        title: Filters
+      - id: list
+        title: Conversations
+      - id: assign
+        title: Assign or finish
+  - id: thread
+    title: Conversation
+    panels:
+      - id: details
+        title: Conversation
+      - id: texts
+        title: Texts
+      - id: consent
+        title: Consent
+      - id: send
+        title: Send a text
+      - id: assign-matter
+        title: Matter
+      - id: link
+        title: Link to a matter
+      - id: new-contact
+        title: New contact from this number
+      - id: spam
+        title: Spam
+      - id: assign
+        title: Assign
+  - id: matter
+    title: Matter texts
+    panels:
+      - id: list
+        title: Conversations
+      - id: send
+        title: Text someone on this matter
+  - id: contact
+    title: Contact texts
+    panels:
+      - id: consent
+        title: Consent
+      - id: conversations
+        title: Conversations
+  - id: admin
+    title: Texting admin
+    panels:
+      - id: settings
+        title: Settings
+      - id: numbers
+        title: Numbers
+      - id: snippets
+        title: Snippets
+      - id: usage
+        title: Monthly count and cost
+  - id: assign
+    title: Assign to a matter
+    panels:
+      - id: contact
+        title: Pick the contact
+      - id: matters
+        title: Their matters
+      - id: find
+        title: Find a matter
 help:
   heading: Texting
   pages:
@@ -115,6 +184,7 @@ help:
         - Texts on a matter can't be deleted, even when the matter is closed, archived or deleted, or the sender unsends the text.
         - A conversation on no matter has an **Assign to matter** button. Pick the contact and one of their matters, or search for a matter. Its texts and pictures are then filed on that matter.
         - Texts on no matter can be deleted as spam, one text or the whole conversation. Texts still on no matter 30 days after they arrived are deleted automatically; the setting **Days before texts on no matter are deleted as spam** changes the 30.
+        - Each Texting screen can be arranged with **Customize**: move panels up or down, move them to the side column, hide them, or save the setup under a name.
     - id: settings
       title: Texting settings
       keywords: [settings, quiet hours, reminders, consent]
@@ -148,6 +218,7 @@ help:
         Actions: POST conversations/{id}/send, link, assign-matter, assign, done, not-client, new-contact, read, delete; consent; snippets; numbers/refresh; numbers/{id}; settings; release.
         Delete works only on a conversation on no matter and needs confirm true. Link and assign-matter file every text on the matter.
         An agent's send follows the same consent, opt-out and quiet hours rules as a person's.
+        Screen layouts: GET layouts/{page} reads how the person arranged a Texting screen (inbox, thread, matter, contact, admin or assign). POST layouts/{page}/panels/{panel}/{op} moves or hides one panel (op is hide, show, up, down, side or main). POST layouts/{page}/setups saves a setup; setups/{setup_id}/apply, default, rename and overwrite change one; DELETE layouts/{page}/setups/{setup_id} deletes it. POST layouts/{page}/reset and role-layout work like the Reset and Set starting layout buttons. Each answer is the screen's arrangement after the change, or {"acknowledged": true} when Togavsu only confirms it. Only a firm admin changes the admin screen's layout. Send an Idempotency-Key header on a change and a retry makes it once. A setup name already in use answers 409.
         A send on a conversation whose provider is no longer linked goes from the provider setting's number; the answer names the new conversation_id, moved_from_conversation_id and from_number, and GET conversations/{id} lists the earlier conversation's notes.
         A repeat with the same send_key goes to the provider again only within 7 days of the first try when that try may have reached it; after that the answer is send_failed, saying the text may have been sent, and it isn't sent again.
         A repeat of a text that may have reached the provider is refused, not held or queued, when the number opted out, has no consent, or an automated repeat comes in quiet hours; the text stays as it was.

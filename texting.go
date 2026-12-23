@@ -103,6 +103,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /contracts/sms/send", s.smsSend)
 	m.HandleFunc("GET /healthz", s.healthz)
 	m.HandleFunc("GET /static/{name}", s.static)
+	// The setup bar's and Customize buttons' forms (layouts.go).
+	m.HandleFunc("POST /layout/{action}", s.layoutForms)
 	return m
 }
 
