@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -111,22 +112,14 @@ func TestModTxt01MatcherRunsOnRetry(t *testing.T) {
 	}
 }
 
-// MOD-TXT-10 and PRD 8.11: nobody can release a matter's texts, inside or outside its
-// wall, live or gone (item 1 of Patrick's December 9, 2026 direction). Updated: release by
-// matter used to wait on a core deletion signal; it is now always refused, and a walled
-// admin gets the same refusal, which names no matter.
-func TestModTxt10ReleaseNeedsWallAndDeletion(t *testing.T) {
+// PRD 8.11: nobody can release a matter's texts, live or gone (item 1 of Patrick's
+// December 9, 2026 direction). Updated: release by matter used to wait on a core deletion
+// signal; it is now always refused.
+func TestModTxt10ReleaseAlwaysRefused(t *testing.T) {
 	k, w := setup(t)
-	k.received(providerA, "a-in-rel-wall", averyNumber, "hello")
+	k.received(providerA, "a-in-rel-held", averyNumber, "hello")
 	held := func(matter string) int {
 		return k.count(`SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.matter_id=$1`, matter)
-	}
-	k.Wall(w.Matter, k.Attorney)
-	if r := k.do(coretest.Admin, "POST", "/api/release", map[string]any{"matter_id": w.Matter}); r.Code != http.StatusConflict || strings.Contains(r.Body, "Sample v. Placeholder") {
-		t.Fatalf("walled admin release: %d %s", r.Code, r.Body)
-	}
-	if held(w.Matter) != 1 {
-		t.Fatal("a walled admin released the matter's texts")
 	}
 
 	other := k.openMatter("Sample v. Placeholder (appeal)", w.County)
@@ -149,28 +142,22 @@ func TestModTxt10ReleaseNeedsWallAndDeletion(t *testing.T) {
 	}
 }
 
-// MOD-TXT-02 and MOD-TXT-10: a triage conversation whose contact has a matter the core
-// refused to show the matcher is listed only to people who can read that matter.
-func TestModTxt10TriageHidesRefusedMatter(t *testing.T) {
+// MOD-TXT-02: a contact with a matter the core refused to show the matcher goes to triage
+// with no matter, and staff see it there.
+func TestModTxt10TriageForRefusedMatter(t *testing.T) {
 	k, w := setup(t)
-	walled := k.openMatter("Sample v. Placeholder (sealed)", w.County)
-	k.party(walled, w.Avery, "client")
-	k.future.hideFromModule(walled)
+	refused := k.openMatter("Sample v. Placeholder (second)", w.County)
+	k.party(refused, w.Avery, "client")
+	k.future.hideFromModule(refused)
 	k.received(providerA, "a-in-hidden", averyNumber, "About the other case")
 	conv := k.convFor(averyNumber)
-	if got := k.str(`SELECT state||':'||COALESCE(matter_id,'')||':'||array_to_string(hidden_matter_ids,',') FROM conversations WHERE id=$1`, conv); got != "triage::"+walled {
-		t.Fatalf("conversation %s, want triage with the refused matter kept", got)
+	if got := k.str(`SELECT state||':'||COALESCE(matter_id,'') FROM conversations WHERE id=$1`, conv); got != "triage:" {
+		t.Fatalf("conversation %s, want triage with no matter", got)
 	}
-	k.Wall(walled, k.Attorney)
-	if hasConv(k.convs(coretest.Staff, "triage"), conv) || hasConv(k.convs(coretest.Staff, ""), conv) {
-		t.Fatal("staff outside the wall see the triage conversation")
+	if !hasConv(k.convs(coretest.Staff, "triage"), conv) {
+		t.Fatal("staff don't see the triage conversation")
 	}
-	if r := k.do(coretest.Staff, "GET", "/api/conversations/"+conv, nil); r.Code != http.StatusNotFound {
-		t.Fatalf("staff outside the wall open the conversation: %d", r.Code)
-	}
-	if !hasConv(k.convs(coretest.Attorney, "triage"), conv) {
-		t.Fatal("the attorney inside the wall can't see the triage conversation")
-	}
+	k.want(k.do(coretest.Staff, "GET", "/api/conversations/"+conv, nil), http.StatusOK)
 }
 
 // MOD-TXT-08: a picture the provider can't send for a moment is fetched on the retry and
@@ -236,29 +223,15 @@ func TestModTxt12MonthInFirmTimeAndCurrencies(t *testing.T) {
 	}
 }
 
-// MOD-TXT-10 and MOD-TXT-03: consent for a bare number is read and recorded only by
-// someone who can see a contact or conversation with it, and Record consent releases only
-// the held texts in conversations the recorder can see.
-func TestModTxt10ConsentByNumberRespectsWalls(t *testing.T) {
+// MOD-TXT-10 and MOD-TXT-03: staff read and record consent for a number on any matter,
+// and Record consent releases the held texts in that number's conversations.
+func TestModTxt10ConsentByNumberOnAnyMatter(t *testing.T) {
 	k, w := setup(t)
-	// Avery is also the client on an open matter staff can see; Riley is only on the
-	// walled matter.
-	other := k.openMatter("Sample v. Placeholder (appeal)", w.County)
-	k.party(other, w.Avery, "client")
-	k.Wall(w.Matter, k.Attorney)
-	if r := k.do(coretest.Staff, "GET", "/api/consent?e164="+rileyNumber, nil); r.Code != http.StatusNotFound {
-		t.Fatalf("staff read consent for a walled number: %d %s", r.Code, r.Body)
-	}
-	if r := k.consent(coretest.Staff, rileyNumber); r.Code != http.StatusNotFound {
-		t.Fatalf("staff recorded consent for a walled number: %d %s", r.Code, r.Body)
-	}
-	k.want(k.do(coretest.Attorney, "GET", "/api/consent?e164="+rileyNumber, nil), http.StatusOK)
-
-	// The held text is in the walled matter's conversation.
+	k.want(k.do(coretest.Staff, "GET", "/api/consent?e164="+rileyNumber, nil), http.StatusOK)
 	var res struct {
 		Status string `json:"status"`
 	}
-	k.decode(k.want(k.do(coretest.Attorney, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Sealed filing update"}), http.StatusOK), &res)
+	k.decode(k.want(k.do(coretest.Attorney, "POST", "/api/matters/"+w.Matter+"/send", map[string]any{"contact_id": w.Avery, "body": "Filing update"}), http.StatusOK), &res)
 	if res.Status != "held" {
 		t.Fatalf("attorney send %s, want held", res.Status)
 	}
@@ -266,44 +239,28 @@ func TestModTxt10ConsentByNumberRespectsWalls(t *testing.T) {
 		Released int `json:"released"`
 	}
 	k.decode(k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK), &rec)
-	if rec.Released != 0 || len(k.fakes[providerA].Sends()) != 0 {
-		t.Fatalf("staff outside the wall released %d held texts: %+v", rec.Released, k.fakes[providerA].Sends())
-	}
-	k.decode(k.want(k.consent(coretest.Attorney, averyNumber), http.StatusOK), &rec)
 	if rec.Released != 1 || len(k.fakes[providerA].Sends()) != 1 {
-		t.Fatalf("the attorney released %d", rec.Released)
+		t.Fatalf("staff released %d held texts: %+v", rec.Released, k.fakes[providerA].Sends())
 	}
 }
 
-// MOD-TXT-10 and MOD-TXT-02: a text from another matter to a number whose conversation is
-// filed on a walled matter is refused for someone outside the wall and goes, saying where
-// it went, for someone inside it.
+// MOD-TXT-02: a text from another matter to a number whose conversation is filed on a
+// different matter goes, saying where it went.
 func TestModTxt10SendToNumberFiledElsewhere(t *testing.T) {
 	k, w := setup(t)
 	k.received(providerA, "a-in-filed", averyNumber, "hello")
 	other := k.openMatter("Sample v. Placeholder (appeal)", w.County)
 	k.party(other, w.Avery, "client")
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
-	k.Wall(w.Matter, k.Attorney)
-	r := k.do(coretest.Staff, "POST", "/api/matters/"+other+"/send", map[string]any{"contact_id": w.Avery, "body": "About the appeal"})
-	if r.Code != http.StatusConflict || !strings.Contains(r.Body, "filed_elsewhere") {
-		t.Fatalf("staff send into a walled conversation: %d %s", r.Code, r.Body)
-	}
-	if code := errCode(k.smsSend(coretest.Staff, uuid(), map[string]any{"contact_id": w.Avery, "matter_id": other, "body": "About the appeal", "kind": "message"})); code != "not_allowed" {
-		t.Fatalf("sms.send.v1 into a walled conversation: %s", code)
-	}
-	if len(k.fakes[providerA].Sends()) != 0 {
-		t.Fatal("a refused text was sent")
-	}
 	var res struct {
 		Status          string `json:"status"`
 		FiledOnMatterID string `json:"filed_on_matter_id"`
 	}
-	k.decode(k.want(k.do(coretest.Attorney, "POST", "/api/matters/"+other+"/send", map[string]any{"contact_id": w.Avery, "body": "About the appeal"}), http.StatusOK), &res)
+	k.decode(k.want(k.do(coretest.Staff, "POST", "/api/matters/"+other+"/send", map[string]any{"contact_id": w.Avery, "body": "About the appeal"}), http.StatusOK), &res)
 	if res.FiledOnMatterID != w.Matter || len(k.fakes[providerA].Sends()) != 1 {
-		t.Fatalf("attorney send: %+v", res)
+		t.Fatalf("staff send: %+v", res)
 	}
-	page := k.do(coretest.Attorney, "POST", "/api/matters/"+other+"/send", url.Values{"contact_id": {w.Avery}, "body": {"One more thing"}})
+	page := k.do(coretest.Staff, "POST", "/api/matters/"+other+"/send", url.Values{"contact_id": {w.Avery}, "body": {"One more thing"}})
 	if !strings.Contains(page.Body, "filed on "+w.MatterNumber) {
 		t.Fatalf("the answer doesn't say where the text went: %s", page.Body)
 	}
@@ -315,26 +272,26 @@ func TestModTxt10PlanNoticeForUnreadableMatter(t *testing.T) {
 	k, w := setup(t)
 	k.future.enable()
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
-	walled := k.openMatter("Sample v. Placeholder (sealed)", w.County)
-	k.party(walled, w.Avery, "client")
-	k.Wall(walled, k.Attorney)
-	const walledPlan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b02"
 	const missingPlan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b03"
-	k.coreEvent("payments.plan_offered", "payment_plan", walledPlan, walled)
 	k.coreEvent("payments.plan_offered", "payment_plan", missingPlan, "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0bff")
 	k.tick()
-	for _, plan := range []string{walledPlan, missingPlan} {
-		if got := k.str(`SELECT state||':'||COALESCE(matter_id,'') FROM reminder_schedule WHERE record_id=$1`, plan); got != "skipped:" {
-			t.Fatalf("plan %s notice %s, want skipped with no matter", plan, got)
-		}
+	if got := k.str(`SELECT state||':'||COALESCE(matter_id,'') FROM reminder_schedule WHERE record_id=$1`, missingPlan); got != "skipped:" {
+		t.Fatalf("plan %s notice %s, want skipped with no matter", missingPlan, got)
 	}
 	if k.pendingInbox() != 0 || len(k.fakes[providerA].Sends()) != 0 {
 		t.Fatal("a notice for an unreadable matter waits or went out")
 	}
 
-	planWorld(k, w)
+	const plan = "0b6f0c55-5b47-4f43-8a51-5a8f3c0e0b04"
+	k.future.servePlanReads(func(id string) (int, string) {
+		if id != plan {
+			return http.StatusNotFound, `{"code":"not_found","message":"payment plan not found"}`
+		}
+		raw, _ := json.Marshal(map[string]any{"id": plan, "matter_id": w.Matter, "payer_contact_id": w.Avery, "status": "offered"})
+		return http.StatusOK, string(raw)
+	})
 	k.future.failNext(http.MethodGet, "/api/v1/portal/links", 0, 1, http.StatusNotFound)
-	plan := k.OfferPaymentPlan(w.Matter, w.Avery, 60000, 0, 2, "month", planFirstOn()).ID
+	k.coreEvent("payments.plan_offered", "payment_plan", plan, w.Matter)
 	k.tick()
 	if got := k.str(`SELECT state FROM reminder_schedule WHERE record_id=$1`, plan); got != "skipped" {
 		t.Fatalf("notice with a refused portal link %s, want skipped", got)
@@ -344,11 +301,9 @@ func TestModTxt10PlanNoticeForUnreadableMatter(t *testing.T) {
 	}
 }
 
-// MOD-TXT-10 and MOD-TXT-11: walled conversations newer than everything else don't push
-// a staff user's own conversations off the list, and the list pages with a cursor.
-func TestModTxt10ListPagesPastWalledConversations(t *testing.T) {
-	k, w := setup(t)
-	k.Wall(w.Matter, k.Attorney)
+// MOD-TXT-11: the conversation list pages with a cursor.
+func TestModTxt11ListPagesWithACursor(t *testing.T) {
+	k, _ := setup(t)
 	number := k.str(`SELECT id FROM numbers WHERE provider=$1 ORDER BY created_at LIMIT 1`, providerA)
 	now := time.Now().UTC()
 	add := func(prefix string, n int, matter any, newest time.Time) {
@@ -361,7 +316,6 @@ func TestModTxt10ListPagesPastWalledConversations(t *testing.T) {
 			}
 		}
 	}
-	add("+1555556", 205, w.Matter, now)
 	add("+1555557", 250, nil, now.Add(-time.Hour))
 	seen := map[string]bool{}
 	cursor := ""
@@ -374,9 +328,6 @@ func TestModTxt10ListPagesPastWalledConversations(t *testing.T) {
 		k.decode(k.want(k.do(coretest.Staff, "GET", "/api/conversations?cursor="+cursor, nil), http.StatusOK), &out)
 		pages++
 		for _, c := range out.Data {
-			if c.MatterID == w.Matter {
-				t.Fatal("a walled conversation is listed")
-			}
 			if seen[c.ID] {
 				t.Fatalf("conversation %s listed twice", c.ID)
 			}

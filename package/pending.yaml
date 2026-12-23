@@ -5,6 +5,3 @@ pending:
   - runtime: texting.upload_idempotency
     core: core Idempotency-Key on file uploads
     reason: The core doesn't yet replay POST /api/v1/files for a repeated Idempotency-Key, so after a lost upload answer Texting looks for its earlier copy by origin and sha256 before it files again.
-  - runtime: texting.matcher_hidden_matters
-    core: CORE-43 has_hidden_matters
-    reason: A contact with one readable open matter and another matter walled from Texting is linked to the open matter, because lookup-phone and the matter parties list drop the walled matter without saying so. Needed: has_hidden_matters (or a hidden matter count) on each lookup-phone contact, so the matcher sends such a conversation to triage.

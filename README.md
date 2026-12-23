@@ -101,14 +101,10 @@ in a common top-level domain (example.com, sign.example.test); an email address'
 and ordinary prose such as "Dr. Smith", "9 a.m." or "St.Louis" pass.
 
 The matcher finds the contacts holding an incoming number through the core's phone lookup
-(CORE-43, GET /api/v1/contacts/lookup-phone). A contact whose only matters are walled from
-Texting comes back with no matter, so the text waits in triage under that contact, seen
-only by people who can read the contact, rather than as an unknown number. Viewer reads
-(triage candidates, assign, consent on a bare number) still list contacts with the
-viewer's own access. A contact with one open matter Texting can read and another matter
-walled from it is linked to the open matter, because neither the lookup nor the matter
-parties list says a matter was left out; the core signal this needs is held in
-package/pending.yaml.
+(CORE-43, GET /api/v1/contacts/lookup-phone). When exactly one contact holds the number
+and that contact has exactly one open or on-hold matter, the conversation goes to that
+matter; anything else waits in triage under the contact. Viewer reads (triage candidates,
+assign, consent on a bare number) list contacts with the viewer's access.
 
 Payment plan notices follow payments.plan_offered and payments.plan_occurrence_failed,
 which the core sends only to a module with payments:read; each carries the core's plan or
@@ -118,10 +114,8 @@ reads the plan (GET /api/v1/payment-plans/{id}), takes payer_contact_id, checks 
 is a party on the matter and texts the payer's mobile number under the payer's consent. A
 "ready to review" notice goes only while the plan is offered, and a failed-payment notice
 only while it is active or past due; otherwise the notice is recorded cancelled. A payer
-with no mobile number or no consent is recorded skipped with the reason. The pinned core
-answers that plan read only for a viewer, so on it every plan notice is recorded skipped
-("Togavsu doesn't let Texting read the payment plan's payer") until the core opens the
-read to a module's service principal (package/pending.yaml). A reminder or notice whose
+with no mobile number or no consent is recorded skipped with the reason, and so is a
+notice whose plan read the core refuses. A reminder or notice whose
 portal link the core refuses with 409 (the firm's web address isn't set, or the client
 portal is off) or 422 is recorded skipped with the core's reason, not retried. Invoice reminders are held in package/pending.yaml: the core sends
 invoices.due_soon but neither it nor GET /api/v1/invoices/{id} carries the due date.

@@ -195,9 +195,9 @@ func TestLayoutAgentEndpointsAndHiddenTexts(t *testing.T) {
 	}
 }
 
-// A conversation filed on a walled matter while the screen waits for its arrangement is
-// refused to someone outside the wall: the arrangement is read before the access check,
-// so no texts show and the unread count stays.
+// A conversation filed on a matter the viewer can't read while the screen waits for its
+// arrangement is refused: the arrangement is read before the access check, so no texts
+// show and the unread count stays.
 func TestThreadAccessCheckedAfterLayoutWait(t *testing.T) {
 	k, w := setup(t)
 	k.received(providerA, "a-in-l3", strangerNum, "Is anyone there?")
@@ -216,11 +216,11 @@ func TestThreadAccessCheckedAfterLayoutWait(t *testing.T) {
 		if _, err := k.mdb().Exec(`UPDATE conversations SET matter_id=$1 WHERE id=$2`, w.Matter, conv); err != nil {
 			t.Errorf("file the conversation: %v", err)
 		}
-		k.Wall(w.Matter, k.Attorney)
+		k.future.goneMatter(w.Matter)
 	})
 	r := k.do(coretest.Staff, http.MethodGet, "/conversations/"+conv, nil)
 	if r.Code != http.StatusNotFound || strings.Contains(r.Body, "Private details") {
-		t.Fatalf("staff outside the wall opened the conversation filed during the wait: %d", r.Code)
+		t.Fatalf("staff opened the conversation filed on a refused matter during the wait: %d", r.Code)
 	}
 	if n := unread(); n != before {
 		t.Fatalf("unread went from %d to %d", before, n)

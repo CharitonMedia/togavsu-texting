@@ -483,8 +483,8 @@ func (s *Server) apiConsentRead(w http.ResponseWriter, r *http.Request, v viewer
 }
 
 // numberReadable lets a viewer read or record consent for a bare number only when the core
-// shows them a contact holding it, or they can see a conversation with it. A number known
-// only behind a wall they're outside is not found.
+// shows them a contact holding it, or they can see a conversation with it. Any other
+// number is not found.
 func (s *Server) numberReadable(ctx context.Context, v viewer, e164 string) error {
 	contacts, err := s.contactsByPhone(ctx, v.Token, e164)
 	if err != nil {
@@ -600,7 +600,7 @@ func (s *Server) apiConsent(w http.ResponseWriter, r *http.Request, v viewer) {
 }
 
 // releaseHeld sends the staff texts held for consent on e164, in the conversations the
-// viewer can see; a held text behind a wall they're outside waits for someone inside it.
+// viewer can see.
 // Record consent releases only staff texts; automated texts were never held. While
 // texting is off nothing is sent: the texts stay held and errTextingOff is returned.
 func (s *Server) releaseHeld(ctx context.Context, v viewer, e164 string) (int, error) {
@@ -950,7 +950,7 @@ func (s *Server) apiSettingsSave(w http.ResponseWriter, r *http.Request, v viewe
 }
 
 // fileReadable reads the file, and its matter if it has one, with the admin's own
-// context, so an admin outside a matter's wall can't release that matter's pictures.
+// context, so the core decides whether the admin may release that matter's pictures.
 func (s *Server) fileReadable(ctx context.Context, v viewer, fileID string) error {
 	var f coreFile
 	if err := s.call(ctx, http.MethodGet, "/api/v1/files/"+url.PathEscape(fileID), v.Token, nil, &f); err != nil {

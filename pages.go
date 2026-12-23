@@ -63,7 +63,8 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	ctx := r.Context()
 	// The arrangement is read before the access check: its wait (up to layoutWait) must
 	// not fall between the check and the reads it approves, or a conversation filed on a
-	// walled matter during the wait would still show its texts and lose its unread count.
+	// matter the viewer can't read during the wait would still show its texts and lose its
+	// unread count.
 	sc := s.arrangement(r, v, pageThread)
 	c, cv, err := s.visibleConv(ctx, v, r.PathValue("id"))
 	if err != nil {

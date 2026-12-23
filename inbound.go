@@ -194,7 +194,7 @@ func (s *Server) finishInbound(ctx context.Context, conv, msgID, provider string
 
 // notifyIn tells the person who handles the conversation that a client texted: its
 // assignee, or the user whose number it came to. A shared, unassigned conversation shows
-// in the inbox and the widget instead. The core drops anyone outside a matter's wall.
+// in the inbox and the widget instead.
 func (s *Server) notifyIn(ctx context.Context, conv, msgID string) {
 	c, err := s.loadConv(ctx, conv)
 	if err != nil {
@@ -240,9 +240,8 @@ func (s *Server) ensureConversation(ctx context.Context, numberID, outside strin
 
 // matchConversation is the phone module's rule from Unified: when exactly one contact
 // holds the number and that contact has exactly one open or on-hold matter, the
-// conversation goes to that matter. Anything else goes to triage. Matters the core
-// refused to show the matcher are kept on the conversation, so triage shows it only to
-// people who can read each of them. A link staff made in the meantime is kept.
+// conversation goes to that matter. Anything else, a matter the core refused to show the
+// matcher included, goes to triage. A link staff made in the meantime is kept.
 func (s *Server) matchConversation(ctx context.Context, conv string) error {
 	var outside string
 	if err := s.c.DB.QueryRowContext(ctx, `SELECT outside_e164 FROM conversations WHERE id=$1`, conv).Scan(&outside); err != nil {
@@ -267,8 +266,8 @@ func (s *Server) matchConversation(ctx context.Context, conv string) error {
 			return err
 		}
 	}
-	_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=COALESCE(contact_id,$2),hidden_matter_ids=string_to_array($3,','),matcher_done=true,updated_at=$4 WHERE id=$1`,
-		conv, contacts[zero], strings.Join(refused, ","), s.now())
+	_, err = s.c.DB.ExecContext(ctx, `UPDATE conversations SET contact_id=COALESCE(contact_id,$2),matcher_done=true,updated_at=$3 WHERE id=$1`,
+		conv, contacts[zero], s.now())
 	return err
 }
 

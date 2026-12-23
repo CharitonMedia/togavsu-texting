@@ -3,7 +3,7 @@ module github.com/CharitonMedia/togavsu-texting
 go 1.27
 
 require (
-	github.com/CharitonMedia/togavsu v1.0.1-rc.2.0.20261219060943-21634e2f4830
+	github.com/CharitonMedia/togavsu v1.0.1-rc.2.0.20261219185912-f9ee144ac4d4
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/net v0.64.0
 )

@@ -579,9 +579,9 @@ func (s *Server) planPayer(ctx context.Context, r reminderRow) (string, string, 
 		if isNotFound(err) {
 			return schedCancelled, "Texting can't find the payment plan, so no text was sent.", "", nil
 		}
-		// The core refuses Texting's own read of the plan (payments:read declined, or a
-		// core without the module plan read), so the payer can't be known. No notice
-		// goes to anyone else in the payer's place.
+		// When the core refuses Texting's service read (for example, payments:read isn't
+		// granted), the payer can't be known. No notice goes to anyone else in the payer's
+		// place.
 		if isRefused(err) {
 			return schedSkipped, "Togavsu doesn't let Texting read the payment plan's payer, so no text was sent.", "", nil
 		}
