@@ -34,7 +34,7 @@ over every other source on what it states.
 
 Use the batch 1 module layout (see CharitonMedia/togavsu-documents): go.mod, cmd/texting/ with serve and package
 subcommands, package/togavsu-module.yaml, package/pending.yaml, package/migrations/, pages/, an acceptance/ suite
-on coretest, and a Dockerfile on a distroless runtime. Author Chariton Media, version 1.0.0. CI runs gofmt, go vet,
+on coretest, and a Dockerfile whose final image is `scratch`, built on Ubuntu 26.04. Author Chariton Media, version 1.0.0. CI runs gofmt, go vet,
 go test -race -timeout 0 against Postgres 17, togavsu-module check -installable -strict package and a docker build.
 Extra CI steps go in scripts/ci/extra.sh, which CI runs when it exists. You can't change .forgejo/, AGENTS.md or
 docs/SPEC.md; propose a change in the PR body under "Proposed change".
