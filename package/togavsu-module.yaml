@@ -3,7 +3,7 @@
 # the messages through sms.provider.v1; this module talks to no phone company itself.
 id: texting
 name: Texting
-version: "1.0.2"
+version: "1.0.3"
 author: Chariton Media
 homepage: https://github.com/CharitonMedia/togavsu-texting
 license: Same as Togavsu
