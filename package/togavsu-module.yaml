@@ -168,44 +168,254 @@ help:
   pages:
     - id: overview
       title: Texting
-      keywords: [text, sms, texting, inbox, consent, opt-out, reminder]
+      keywords: [text, texts, sms, texting, inbox, text a client, message a client, consent, opt-out, reminder, unread texts, reply to a text, picture message, attach a file, snippet, texting off, send a text]
       covers: [/modules/texting/tabs/inbox]
       body: |
-        Staff and clients text each other from a firm number, and each text lands on its matter. Install a provider module such as Telnyx or Zoom texting, link it under Modules, then pick it on the **Texting admin** tab.
+        ### What Texting does
+        Texting lets the firm and its clients text each other from a firm number. Clients use their phone's normal text messages. You read and answer in Togavsu, and each text is filed on the client's matter.
 
-        **Where it is:** sidebar **Texts**, the **Unread texts** widget, the matter **Texts** tab, a contact phone row's **Texts** action and the **Texting admin** tab.
+        Texting needs a provider module, such as Telnyx or Zoom, to carry the texts. Nothing goes out until an admin links one and turns texting on.
 
-        - A text from a number that belongs to one contact with one open or on-hold matter goes to that matter. Anything else goes to triage, where staff link it, make a new contact, or mark it not client business.
-        - Texts aren't private. Use the client portal for anything confidential.
-        - STOP, STOPALL, UNSUBSCRIBE, CANCEL, END and QUIT opt a number out. START, UNSTOP and YES opt it back in. HELP sends the help reply.
-        - With **Require consent** on, a staff text to a number with no consent waits until someone records how the client agreed.
-        - Automated texts due in quiet hours wait until quiet hours end. A staff text in quiet hours asks you to confirm.
-        - Every text on a matter is filed in full on the matter as a record file, with its delivery history and the carrier's transmission record. Each text in a conversation shows **Filed on the matter** with a link, or **Not filed yet** and why.
-        - Texts on a matter can't be deleted, even when the matter is closed, archived or deleted, or the sender unsends the text.
-        - A conversation on no matter has an **Assign to matter** button. Pick the contact and one of their matters, or search for a matter. Its texts and pictures are then filed on that matter.
-        - Texts on no matter can be deleted as spam, one text or the whole conversation. Texts still on no matter 30 days after they arrived are deleted automatically; the setting **Days before texts on no matter are deleted as spam** changes the 30.
-        - Each Texting screen can be arranged with **Customize**: move panels up or down, move them to the side column, hide them, or save the setup under a name.
+        Texts aren't private. Phone companies can keep copies, and other people may see a client's phone. Use the client portal for anything confidential.
+
+        ### Where to find texts in Togavsu
+        - [Texts](/modules/texting/tabs/inbox), under Communications in the sidebar: every conversation you can work on.
+        - **Texts**, a tab on each matter: the conversations on that matter, and a box to text its people.
+        - **Texts**, beside each phone number on a contact.
+        - **Unread texts**, a widget for Home.
+        - **Texting admin**, for admins only: settings, numbers, and snippets.
+
+        Admins, attorneys, and staff can use Texting. Accountants and clients can't open it. If a panel is missing from one of these screens, click **Customize** and look for it among the hidden ones.
+
+        ### Find a conversation in the Texts inbox
+        The filters at the top of [Texts](/modules/texting/tabs/inbox) choose what you see:
+
+        - **Open:** every conversation that isn't finished.
+        - **Mine:** the ones assigned to you, or on your own firm number.
+        - **Shared:** the ones on a number the whole firm shares.
+        - **Triage:** the ones that aren't on a matter yet.
+        - **Done:** the finished ones, and those marked not client business.
+
+        Each line shows who it is, the matter, how many texts are unread, who it's assigned to, and the last text. Click it to open the conversation. **Older conversations** goes further back.
+
+        ### Text a client from their matter
+        1. Open the matter and click its **Texts** tab.
+        2. Under **Text someone on this matter**, pick the person in **To**.
+        3. Type your message. You can add a saved snippet or attach files from the matter.
+        4. Click **Send**.
+
+        The list holds only people on the matter whose phone number is labeled as a mobile or cell number. If someone is missing, open their contact and fix the label. If their number already has a conversation on another matter, the text goes there, and the page tells you so.
+
+        ### Answer a text
+        Open the conversation from [Texts](/modules/texting/tabs/inbox), from **Unread texts** on Home, or from the matter. Type under **Message** and click **Send**. Your reply goes from the same firm number the client texted.
+
+        Under each text you'll see its status and whether it's filed on the matter. If the client's number has no matter yet, link the conversation first. You can still answer without a matter, but you can't attach files.
+
+        ### Assign, finish, or reopen a conversation
+        On the [Texts](/modules/texting/tabs/inbox) page or in the conversation:
+
+        - Pick a person under **Assign to** and click **Assign**. They get a notification for each new text.
+        - Click **Mark done** when nothing more is needed. The conversation moves to **Done**.
+        - Click **Reopen** to bring it back.
+
+        A new text from the client reopens a finished conversation by itself. A text on a number that belongs to one person notifies that person. On a shared number with nobody assigned, nobody is notified, so check the inbox or keep **Unread texts** on Home.
+    - id: triage
+      title: Texts that need a matter
+      keywords: [triage, unknown number, needs a matter, link text to matter, assign to matter, new contact, wrong matter, spam text, delete a text, delete conversation, not client business, move texts, texts disappeared, unmatched text]
+      covers: [/modules/texting/tabs/inbox]
+      body: |
+        ### Why a text is in triage
+        A new text goes straight to a matter only when its number belongs to exactly one contact, and that contact is on exactly one open or on-hold matter. Everything else waits under **Triage** on the [Texts](/modules/texting/tabs/inbox) page and shows **Needs a matter**:
+
+        - Nobody in your contacts has the number.
+        - Two contacts share it, such as spouses.
+        - The contact has no open matter, or has several.
+
+        Don't leave client texts there. A text on no matter isn't filed, and it's deleted as spam after 30 days unless an admin changed that.
+
+        ### Put a text conversation on a matter
+        1. Open the conversation from the **Triage** filter on the [Texts](/modules/texting/tabs/inbox) page.
+        2. If the right matter is listed, click its button, which starts with Link to.
+        3. If not, click **Assign to matter**. Pick the contact and click **Show their matters**, or type under **Matter name or number** and click **Search matters**.
+        4. Click the button for the matter.
+
+        Check the name before you click. Assigning is for good. Every text and picture is filed on that matter as a record, and you can't move or delete them afterward. Later texts on the conversation go there too.
+
+        ### Make a contact from an unknown number
+        Open the conversation from the [Texts](/modules/texting/tabs/inbox) page. Under **New contact from this number**, type a **First name** and **Last name**, and click **Make contact**. The person is saved with that phone number.
+
+        A new contact has no matter yet, so the conversation stays in triage. Open a matter for them, or add them to one, then link the conversation to it.
+
+        ### Mark a text as not client business
+        For a vendor, a delivery notice, or a personal text, open the conversation and click **Not client business**. It leaves triage and moves under **Done** on the [Texts](/modules/texting/tabs/inbox) page. New texts from that number don't bring it back.
+
+        You can't send a text from it while it's marked that way. If it turns out to be a client, link the conversation to a matter, or click **Reopen**. These texts are on no matter, so they're deleted after the same 30 days.
+
+        ### Delete a spam text
+        You can delete only texts that are on no matter. Open the conversation from the [Texts](/modules/texting/tabs/inbox) page, then:
+
+        - For one text, click **Delete as spam** under it, and then **Delete this text**.
+        - For all of them, click **Delete the whole conversation as spam**, and then **Delete the conversation**.
+
+        This can't be undone. If the number had texted STOP, that stays on record.
+
+        Texts on a matter are records. Nobody can delete them, admins included, even after the matter is closed or deleted, or the client takes the text back on their phone.
+
+        ### Texts are on the wrong matter
+        A conversation can't be moved once it's on a matter, because its texts are records there. If you see "This conversation is already on" another matter, that's why.
+
+        For a client with two matters, all texts with one firm number stay in one conversation, on the matter it was first linked to. That's expected. Add a note to the other matter that says where the texts are. A text from a different firm number starts its own conversation, so a second person with their own number can keep the second matter apart.
+    - id: sending
+      title: Consent, opt-outs, and texts that won't send
+      keywords: [consent, permission to text, stop, unsubscribe, opted out, opt back in, start, help, waiting for consent, quiet hours, text not delivered, failed, can't send, won't send, attachment not shared, texting is turned off, too late to text]
+      covers: [/modules/texting/tabs/inbox, /modules/texting/tabs/texts]
+      body: |
+        ### Record that a client agreed to texts
+        The firm can require a client's agreement before the first text, and it does unless an admin changed that. If a client texts first, that normally counts as agreeing.
+
+        If you text someone who hasn't agreed, your text is held and shows "waiting for consent". To release it, open the conversation from the [Texts](/modules/texting/tabs/inbox) page. Under **Consent**, say how the client agreed, such as "signed the fee agreement on May 3". Pick a **Source** and click **Record consent**. Held texts then go out. Record only what really happened, since this is the firm's proof.
+
+        ### What happens when a client texts STOP
+        A client opts out by texting STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, or QUIT, alone in the message. They get one reply, and after that nobody at the firm can text the number. Reminders stop too, and the box for writing a text closes.
+
+        Only the client can undo it, by texting START, UNSTOP, or YES to a firm number. You can't opt them back in on the [Texts](/modules/texting/tabs/inbox) page. If they stopped by accident, call or email and ask them to text START. HELP gets a short reply about how to reach the firm.
+
+        ### Send a text during quiet hours
+        Quiet hours run from 8:00 PM to 8:00 AM in the firm's time zone unless an admin changed them. If you send a text then, the page asks "Send during quiet hours?". Click **Send it now** to send anyway, or go back and send it in the morning.
+
+        Reminders and other automatic texts don't ask. They wait until quiet hours end, and their status on the conversation says so. Remember that a client in another time zone may be earlier or later than you.
+
+        ### Attach a file to a text
+        Open the conversation from the [Texts](/modules/texting/tabs/inbox) page, or the matter's Texts tab. Pick from **Attach files from the matter**, then click **Send**.
+
+        - The conversation has to be on a matter first.
+        - Unless an admin changed it, you can attach only files that are shared with the client. If you see that a file "isn't shared with the client", open the matter's files and share it first.
+        - Providers limit the size. Telnyx takes about 1 MB on one text, and Zoom takes 20 MB a file. For anything bigger or confidential, use the client portal.
+
+        ### Why Texting won't send your text
+        - "Texting is turned off or no texting provider is linked": an admin turns it on, or links a provider, on the **Texting admin** tab.
+        - "This number opted out by texting STOP": the client has to text START.
+        - "Texting has no firm number to send from": an admin reads the numbers again on Texting admin.
+        - "This number's texts are filed on another matter you can't see": ask someone who works on that matter, or an admin.
+        - "This conversation is marked not client business": link it to a matter first.
+        - "Write a message or attach a file": the box was empty.
+
+        ### A text says failed, or may have been sent
+        The reason is under the text in the conversation, on the [Texts](/modules/texting/tabs/inbox) page.
+
+        - "The provider couldn't deliver the text": the number may be a landline, switched off, or wrong. Call the client and check it.
+        - "This text may have been sent": the provider never answered. Ask the client whether it came before you send it again, or they may get it twice.
+        - A message about business texting registration, or 10DLC: the firm's number isn't approved for texting yet. An admin finishes that with the provider. Then send the text again. It isn't sent by itself.
     - id: settings
       title: Texting settings
-      keywords: [settings, quiet hours, reminders, consent]
+      keywords: [texting settings, texting admin, set up texting, turn on texting, provider, quiet hours, reminders, consent, numbers, firm number, assign number, snippets, cost of texts, texting bill, retention, opt-out reply, secure warning]
       covers: [/modules/texting/tabs/admin]
       body: |
-        Every setting is on the **Texting admin** tab with its default.
+        ### Set up Texting for the firm
+        This is for admins.
 
-        - **Texting on** (off): nothing is sent or reminded until it's on.
-        - **Provider**: the linked provider that sends. Texts come in from every linked provider. A reply in a conversation goes from that conversation's firm number while its provider is linked. Once that provider is unlinked, a reply goes through this provider instead, and the conversation with that client continues from this provider's number, on the same contact and matter. The earlier conversation shows a note that texts to the client now go from the new number.
-        - **Require consent** (on) and **A client's first text counts as consent** (on).
-        - **Stop, start and help replies**: what the firm texts back. {firm_name} is the firm's name.
-        - **Quiet hours** (8:00 PM to 8:00 AM in the firm's time zone).
-        - **Event reminders** (on): kinds client_meeting and court_date, offsets 1d and 2h before.
-        - **Invoice notice when sent** (off) and **invoice reminders** (on): offsets -3d, 0d and 7d from the due date.
-        - **Payment plan notices** (on).
-        - **Days to keep unmatched pictures** (30) and **attach only files shared with the client** (on).
-        - **Days before texts on no matter are deleted as spam** (30).
-        - **Hours to wait for a sent text's final status before filing it** (24).
-        - **Secure warning text** and **days to keep raw provider deliveries** (30).
+        1. On [Administrative > Modules and marketplace](/admin?tab=modules), install Texting and a provider module, such as Telnyx texting or Zoom. Set up the provider on its own tab.
+        2. On the same page, find Module service contracts and click Link for Texting and the provider.
+        3. Open the [Texting admin](/modules/texting/tabs/admin) tab. Under **Numbers**, click the button that starts with Read numbers from.
+        4. Say who uses each number.
+        5. Under **Settings**, pick the **Provider that sends texts**, tick **Texting on**, and click **Save settings**.
 
-        Offsets are a number and a unit: d for days, h for hours, m for minutes. A minus sign means before the due date.
+        Text your own phone to test it before you tell clients.
+
+        ### Give a person their own texting number, or share one
+        Admins do this under **Numbers** on the [Texting admin](/modules/texting/tabs/admin) tab. Pick a person under **Who uses it**, or leave it on **Shared by the firm**. Add a **Label** so that people know which line it is, and click **Save number**.
+
+        When someone starts a new conversation, the text goes from their own number if they have one, and otherwise from a shared number. New texts to a person's own number notify that person. If you add a number at the provider, click the button that starts with Read numbers from to bring it in.
+
+        ### Save a snippet for texts you send often
+        Admins keep these under **Snippets** on the [Texting admin](/modules/texting/tabs/admin) tab. Type a **Title** and the **Text**, and click **Save snippet**. Everyone can then pick it when they write a text.
+
+        To change a snippet, save a new one with the same title, and it replaces the old one. **Delete** removes a snippet at once. Texts already sent with it don't change.
+
+        ### See how many texts the firm sent and what they cost
+        On the [Texting admin](/modules/texting/tabs/admin) tab, **Monthly count and cost** lists each month and provider, with how many texts were sent and received, and the cost. "Not reported" means the provider doesn't tell Togavsu what it charges, so look at the provider's own bill. The provider bills the firm directly. Togavsu doesn't charge for texts here.
+
+        ### Change consent and quiet hours
+        Admins change these under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab, then click **Save settings**.
+
+        - **Require consent before the first text** starts on. Turning it off lets staff text people who never agreed, which can break texting laws and your provider's rules.
+        - **A client's first text counts as consent** starts on.
+        - **Quiet hours start (firm time, HH:MM)** and **Quiet hours end (firm time, HH:MM)** start at 20:00 and 08:00. Use 24-hour time.
+        - **Attach only files shared with the client** starts on. It keeps staff from texting a file the client isn't meant to have.
+        - **Reply when a number opts out**, **Reply when a number opts back in**, and **Reply to HELP** are the firm's automatic answers.
+
+        ### Change the provider that sends texts
+        **Provider that sends texts** is under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab. Texts come in from every linked provider, whichever one you pick for sending.
+
+        A reply goes from the conversation's own firm number while its provider is linked. If you unlink that provider, replies go through the chosen one, from a new firm number, in a new conversation on the same contact and matter. The old conversation keeps a note that points to it. Tell clients about the new number, because texts to the old one no longer reach Togavsu.
+    - id: reminders
+      title: Automatic texts and reminders
+      keywords: [automatic texts, appointment reminder, court date reminder, reminder didn't send, invoice reminder, invoice text, payment plan text, reminder wording, reminder times, text reminders, client reminder, stop reminders, offsets, reminder template]
+      covers: [/modules/texting/tabs/admin]
+      body: |
+        ### Which texts go out by themselves
+        Once texting is on, Togavsu can text clients on its own:
+
+        - Reminders before a client meeting or court date, one day and two hours ahead.
+        - Invoice reminders around the due date. These don't go out yet: Togavsu doesn't pass the due date to Texting, so none is scheduled, whatever the settings say.
+        - A notice when a payment plan is ready to review, and one when a plan payment fails.
+        - A text when an invoice is sent. This one starts turned off.
+
+        An admin turns each kind on or off and edits its words on the [Texting admin](/modules/texting/tabs/admin) tab. These texts appear in the client's conversation like any other.
+
+        ### Why a client didn't get an appointment or court reminder
+        Check the calendar event and the client's contact:
+
+        - The event has to be on a matter, and its kind has to be a client meeting or a court date.
+        - The reminder goes to the matter's main client, at a number labeled mobile. Other people on the event don't get one.
+        - The client has to have agreed to texts, and not have texted STOP. Automatic texts to someone who hasn't agreed are never sent, not held.
+        - If the event was added less than two hours ahead, both reminder times had already passed.
+        - A reminder due in quiet hours waits until morning.
+
+        If all that's fine, an admin checks that **Texting on** and **Event reminders on** are ticked on the [Texting admin](/modules/texting/tabs/admin) tab. If you move an event, its reminders move with it.
+
+        ### Why a client didn't get an invoice or payment plan text
+        - The text includes a link to pay or review, so the client needs a client portal link. If Togavsu can't give one, the text isn't sent.
+        - The client needs a mobile number and has to have agreed to texts. A payment plan notice goes to the person who pays the plan.
+        - Reminders before and after an invoice's due date don't go out yet, for any client. Changing the settings doesn't help. Until they do, remind the client yourself.
+        - Texts wait for quiet hours to end, so with the standard hours they arrive around 8:00 AM.
+        - **Text when an invoice is sent** starts turned off. An admin turns it on under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab.
+
+        ### Change when reminders go out
+        This is for admins, under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab. Times are a number and a letter: d for days, h for hours, m for minutes. Put commas between them.
+
+        - **When event reminders go, before the event** starts as 1d,2h.
+        - **When invoice reminders go, from the due date** starts as -3d,0d,7d. A minus sign means before the due date. It has no effect yet, because invoice reminders don't go out yet.
+        - **Event kinds that get reminders** starts as client_meeting,court_date.
+
+        Click **Save settings** at the bottom of the panel.
+
+        ### Change the wording of an automatic text
+        This is for admins, under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab. Each automatic text has its own box, such as **Event reminder text** and **Invoice reminder text**.
+
+        Words in curly brackets are filled in for each client, such as `{firm_name}`, `{date}`, `{time}`, and `{balance}`. Keep `{link}` in the invoice and payment plan texts, or the form won't save. Don't put case details in these, since anyone holding the client's phone can read them. Click **Save settings** when you're done.
+    - id: records
+      title: How texts are kept
+      keywords: [record, filed on the matter, not filed yet, retention, how long are texts kept, delete texts, discovery, export texts, print texts, delivery history, evidence, pictures deleted]
+      covers: [/modules/texting/tabs/inbox, /modules/texting/tabs/texts]
+      body: |
+        ### Where texts are filed on a matter
+        Every text on a matter is filed there as a record. The record holds the full text, its delivery history, and what the phone company sent back. In the conversation, each text shows **Filed on the matter** with a link to its file.
+
+        Nobody can delete these records on the Texts screens, even when the matter is closed. To hand texts over, open the matter's files and use the filed copies, not a screenshot.
+
+        ### A text says Not filed yet
+        The reason is beside it in the conversation. Often a sent text is waiting for its final delivery status. Texting waits up to 24 hours for that, then files it anyway. An admin can change **Hours to wait for a sent text's final status before filing it** on the [Texting admin](/modules/texting/tabs/admin) tab.
+
+        If filing fails for another reason, such as storage being unavailable, Texting keeps trying by itself. If it still isn't filed after a couple of days, show the reason to an admin. The text itself is safe in the conversation.
+
+        ### How long texts and pictures are kept
+        - Texts and pictures on a matter are kept with the matter.
+        - Pictures on a conversation with no matter are deleted after 30 days, set by **Days to keep pictures on unmatched conversations**.
+        - Texts on no matter are deleted as spam after 30 days, set by **Days before texts on no matter are deleted as spam**.
+        - The provider's raw deliveries, used for troubleshooting, are deleted after 30 days, set by **Days to keep raw provider deliveries**.
+
+        An admin changes these on the [Texting admin](/modules/texting/tabs/admin) tab. To keep a client's texts, put the conversation on a matter.
     - id: agents
       title: Agent endpoints
       keywords: [api, agent, openapi]
