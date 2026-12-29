@@ -1,7 +1,4 @@
 pending:
-  - runtime: texting.invoice_reminders
-    core: CORE-41
-    reason: Invoice reminders are scheduled from the invoice due date. The pinned core emits invoices.due_soon and gives the CORE-42 invoice link, but neither GET /api/v1/invoices/{id} nor the invoices.due_soon event carries the due date, so no invoice reminder is scheduled.
   - runtime: texting.upload_idempotency
     core: core Idempotency-Key on file uploads
     reason: The core doesn't yet replay POST /api/v1/files for a repeated Idempotency-Key, so after a lost upload answer Texting looks for its earlier copy by origin and sha256 before it files again.

@@ -36,7 +36,7 @@ var settingHelp = map[string]string{
 	"event_reminder_text":       "{event_label} is the event's client-facing title. {date}, {time} and {location_part} come from the event.",
 	"invoice_sent_notice_on":    "Text the client when an invoice is sent. The invoice email already goes.",
 	"invoice_sent_text":         "{number}, {balance}, {due_date} and the portal {link} come from the invoice.",
-	"invoice_reminders_on":      "Text the client about an unpaid invoice at each offset while its balance is over zero.",
+	"invoice_reminders_on":      "Text the client about an unpaid invoice at each offset while its balance is over zero. Off until you turn it on. Only a client who agreed to texts gets one.",
 	"invoice_reminder_offsets":  "Days from the due date, like -3d,0d,7d. A minus sign means before the due date.",
 	"invoice_reminder_text":     "{number}, {balance}, {due_date} and the portal {link} come from the invoice.",
 	"plan_offered_notice_on":    "Text the client the review link when a payment plan is offered.",
