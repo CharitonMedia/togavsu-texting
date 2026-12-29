@@ -357,9 +357,9 @@ help:
         Once texting is on, Togavsu can text clients on its own:
 
         - Reminders before a client meeting or court date, one day and two hours ahead.
-        - Invoice reminders around the due date. These don't go out yet: Togavsu doesn't pass the due date to Texting, so none is scheduled, whatever the settings say.
         - A notice when a payment plan is ready to review, and one when a plan payment fails.
-        - A text when an invoice is sent. This one starts turned off.
+        - Reminders around an unpaid invoice's due date: three days before, on the day, and a week after. These start turned off.
+        - A text when an invoice is sent. This one starts turned off too.
 
         An admin turns each kind on or off and edits its words on the [Texting admin](/modules/texting/tabs/admin) tab. These texts appear in the client's conversation like any other.
 
@@ -377,7 +377,8 @@ help:
         ### Why a client didn't get an invoice or payment plan text
         - The text includes a link to pay or review, so the client needs a client portal link. If Togavsu can't give one, the text isn't sent.
         - The client needs a mobile number and has to have agreed to texts. A payment plan notice goes to the person who pays the plan.
-        - Reminders before and after an invoice's due date don't go out yet, for any client. Changing the settings doesn't help. Until they do, remind the client yourself.
+        - Invoice reminders start turned off. An admin ticks **Invoice reminders on** under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab. Reminder times that passed while it was off are skipped, not sent late.
+        - The invoice needs a due date and a balance. Reminders stop when it's paid or voided.
         - Texts wait for quiet hours to end, so with the standard hours they arrive around 8:00 AM.
         - **Text when an invoice is sent** starts turned off. An admin turns it on under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab.
 
@@ -385,7 +386,7 @@ help:
         This is for admins, under **Settings** on the [Texting admin](/modules/texting/tabs/admin) tab. Times are a number and a letter: d for days, h for hours, m for minutes. Put commas between them.
 
         - **When event reminders go, before the event** starts as 1d,2h.
-        - **When invoice reminders go, from the due date** starts as -3d,0d,7d. A minus sign means before the due date. It has no effect yet, because invoice reminders don't go out yet.
+        - **When invoice reminders go, from the due date** starts as -3d,0d,7d. A minus sign means before the due date. It counts only while **Invoice reminders on** is ticked.
         - **Event kinds that get reminders** starts as client_meeting,court_date.
 
         Click **Save settings** at the bottom of the panel.
@@ -520,7 +521,7 @@ settings:
   - key: invoice_reminders_on
     label: Invoice reminders on
     type: bool
-    default: "true"
+    default: "false"
   - key: invoice_reminder_offsets
     label: When invoice reminders go, from the due date
     type: string

@@ -117,8 +117,11 @@ only while it is active or past due; otherwise the notice is recorded cancelled.
 with no mobile number or no consent is recorded skipped with the reason, and so is a
 notice whose plan read the core refuses. A reminder or notice whose
 portal link the core refuses with 409 (the firm's web address isn't set, or the client
-portal is off) or 422 is recorded skipped with the core's reason, not retried. Invoice reminders are held in package/pending.yaml: the core sends
-invoices.due_soon but neither it nor GET /api/v1/invoices/{id} carries the due date.
+portal is off) or 422 is recorded skipped with the core's reason, not retried.
+
+Invoice reminders are off until the firm turns them on. Their times come from the due_on
+that GET /api/v1/invoices/{id} gives a module that holds only invoices:read. An older
+core refuses that read, so there no invoice text is scheduled. Like every automatic text, one goes only to a client who agreed to texts.
 
 A scheduled or held text whose move to the firm's other number finds that conversation
 changed under it (deleted as spam at that moment) waits for the next pass. Recording

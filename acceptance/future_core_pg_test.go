@@ -332,6 +332,7 @@ func TestModTxt07InvoiceReminderLinkAndStop(t *testing.T) {
 	k, w := setup(t)
 	k.future.enable()
 	k.want(k.consent(coretest.Staff, averyNumber), http.StatusOK)
+	k.settings(map[string]any{"invoice_reminders_on": true})
 	loc, _ := time.LoadLocation("America/Chicago")
 	n := time.Now().In(loc)
 	dueDay := time.Date(n.Year(), n.Month(), n.Day()+10, 0, 0, 0, 0, loc)
